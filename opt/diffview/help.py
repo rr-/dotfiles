@@ -29,7 +29,8 @@ tree
   j k              move, opening files as you go
   l h              expand / collapse a directory
   Enter o          open the file and focus the diff
-  (git review)     the title and each commit count the files left
+  (git review)     approved commits fold once you leave them; the
+                   title and each commit count the files left
 
 review (git review)
   c                comment on the line, on the file from its header,

@@ -658,6 +658,24 @@ class AppTests(RepoTest):
             git(self.repo, "add", name)
             git(self.repo, "commit", "-qm", f"Add {name}")
 
+    def test_approved_commits_fold_once_left(self) -> None:
+        self.add_commits("b.txt", "c.txt")
+        self.store.approve("Add c.txt", True)
+        app = self.app()
+        order = [c.subject for c in app.commits]
+        self.assertEqual(order, ["Add two lines", "Add b.txt", "Add c.txt"])
+
+        def expanded() -> list[bool]:
+            return [app.tree.children[f"c:{ci}"].expanded for ci in range(3)]
+
+        self.assertEqual(expanded(), [True, True, False])
+        self.keys(app, "M-A")
+        self.assertEqual(expanded(), [True, True, False])  # still reading it
+        self.keys(app, ">")
+        self.assertEqual(expanded(), [False, True, False])
+        self.keys(app, "M-A", "M-A", ">")  # taken back: stays open
+        self.assertEqual(expanded(), [False, True, True])  # opened to read
+
     def test_the_tree_counts_what_is_left(self) -> None:
         self.add_commits("b.txt")
         self.store.approve("Add b.txt", True)

@@ -261,6 +261,10 @@ class Notes:
         else:
             what = self.commits[ci].subject or self.commits[ci].lines[0]
             now = self.session.toggle_verdict(ci, verdict)
+            if now == "approved":
+                self.fold_on_leave.add(ci)
+            else:
+                self.fold_on_leave.discard(ci)
         if not now:
             self.flash(f"took back the verdict on {what}")
         elif now == "changes requested":

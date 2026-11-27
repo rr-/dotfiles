@@ -41,6 +41,8 @@ class App(Draw, Notes):
         self.prompt_target: tuple | None = None
         self.last_click, self.last_time = -1, 0.0
         self.tree_free = False  # the wheel scrolled the tree off its cursor
+        # Commits approved while open, folded in the tree once left.
+        self.fold_on_leave: set[int] = set()
         self.help_top = 0
         self.source = source
         self.rebuilt = 0.0  # when rows were last rebuilt for the source
@@ -93,6 +95,7 @@ class App(Draw, Notes):
         self.tree = build_tree(self.files, self.commits, by_commit)
         self.highlights: dict[int, Highlight] = {}
         self.build_rows()
+        self.fold_approved()
 
     def build_rows(self) -> None:
         # The diff pane shows one page at a time: a commit's message, or one
@@ -570,8 +573,30 @@ class App(Draw, Notes):
             return self.commit_page[node.message]
         return None
 
+    def page_commit(self) -> int:
+        """The commit the current page belongs to, -1 for none."""
+        if not self.pages:
+            return -1
+        kind, index = self.pages[self.current_page()]
+        return index if kind == "commit" else self.files[index].commit
+
+    def fold_approved(self) -> None:
+        """Fold approved commits in the tree, but the one being read, so
+        the tree holds what is left to review."""
+        here = self.page_commit()
+        for ci in range(len(self.commits)):
+            node = self.tree.children.get(f"c:{ci}")
+            if node is not None and ci != here and self.approved(ci):
+                node.expanded = False
+
     def sync_tree(self) -> None:
         self.tree_free = False
+        here = self.page_commit()
+        for ci in [ci for ci in self.fold_on_leave if ci != here]:
+            self.fold_on_leave.discard(ci)
+            node = self.tree.children.get(f"c:{ci}")
+            if node is not None and self.approved(ci):
+                node.expanded = False
         page = self.current_page()
         node = next(
             n
