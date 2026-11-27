@@ -652,6 +652,21 @@ class AppTests(RepoTest):
         self.keys(app, "M-R")
         self.assertEqual(self.store.verdict(title), "")
 
+    def add_commits(self, *names: str) -> None:
+        for name in names:
+            self.write(name, [name, name])
+            git(self.repo, "add", name)
+            git(self.repo, "commit", "-qm", f"Add {name}")
+
+    def test_the_tree_keeps_what_comes_next_in_sight(self) -> None:
+        self.add_commits(*(f"f{n:02}.txt" for n in range(40)))
+        app = self.app()
+        self.keys(app, *["."] * 20)
+        rows = app.tree_rows()
+        h = app.body_h - 1
+        self.assertGreaterEqual(app.tree_top + h - 1 - app.tree_cur, h // 3)
+        self.assertLess(app.tree_cur, len(rows))
+
     def test_one_commit_still_shows_its_badge(self) -> None:
         self.store.approve("Add two lines", True)
         app = self.app()

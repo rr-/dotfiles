@@ -67,12 +67,16 @@ class Draw:
         rows = self.tree_rows()
         h = self.body_h - 1
         self.tree_cur = self.clamp(self.tree_cur, 0, len(rows) - 1)
+        # Following the diff, the tree keeps a third of itself below the
+        # open file, so what comes next is in sight.
+        above, below = (2, h // 3) if self.focus == "diff" else (0, 0)
+        above, below = min(above, (h - 1) // 2), min(below, (h - 1) // 2)
         if self.tree_free:
             pass
-        elif self.tree_cur < self.tree_top:
-            self.tree_top = self.tree_cur
-        elif self.tree_cur >= self.tree_top + h:
-            self.tree_top = self.tree_cur - h + 1
+        elif self.tree_cur < self.tree_top + above:
+            self.tree_top = self.tree_cur - above
+        elif self.tree_cur >= self.tree_top + h - below:
+            self.tree_top = self.tree_cur - h + 1 + below
         self.tree_top = self.clamp(self.tree_top, 0, max(0, len(rows) - h))
 
         added = sum(f.added for f in self.files)
