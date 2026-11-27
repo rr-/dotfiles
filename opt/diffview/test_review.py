@@ -13,7 +13,7 @@ from pathlib import Path
 
 from diffview.app import App
 from diffview.gitio import log_args, run_git
-from diffview.model import parse_diff
+from diffview.model import ANSI_RE, parse_diff
 from diffview.prompt import edit_line
 from diffview.review import Review, make_anchor, place
 from diffview.session import Session
@@ -657,6 +657,18 @@ class AppTests(RepoTest):
             self.write(name, [name, name])
             git(self.repo, "add", name)
             git(self.repo, "commit", "-qm", f"Add {name}")
+
+    def test_the_tree_counts_what_is_left(self) -> None:
+        self.add_commits("b.txt")
+        self.store.approve("Add b.txt", True)
+        app = self.app()
+        ci = next(
+            ci for ci, c in enumerate(app.commits) if c.subject == "Add b.txt"
+        )
+        self.assertEqual(app.commit_counts(ci), "")
+        self.assertEqual(app.commit_counts(1 - ci), " 1 file +2 -0")
+        title = ANSI_RE.sub("", app.draw_tree(app.tree_width())[0])
+        self.assertIn("1 of 2 files left +2 -0", title)
 
     def test_the_tree_keeps_what_comes_next_in_sight(self) -> None:
         self.add_commits(*(f"f{n:02}.txt" for n in range(40)))

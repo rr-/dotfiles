@@ -79,12 +79,21 @@ class Draw:
             self.tree_top = self.tree_cur - h + 1 + below
         self.tree_top = self.clamp(self.tree_top, 0, max(0, len(rows) - h))
 
-        added = sum(f.added for f in self.files)
-        deleted = sum(f.deleted for f in self.files)
+        left = self.files_left()
+        added = sum(f.added for f in left)
+        deleted = sum(f.deleted for f in left)
         title = LineBuf(width)
         noun = "file" if len(self.files) == 1 else "files"
-        title.add(f" {len(self.files)} {noun} ", Style(bold=True))
-        if self.files and all(f.whole for f in self.files):
+        if len(left) < len(self.files):
+            title.add(
+                f" {len(left)} of {len(self.files)} {noun} left ",
+                Style(bold=True),
+            )
+        else:
+            title.add(f" {len(self.files)} {noun} ", Style(bold=True))
+        if not left:
+            pass
+        elif all(f.whole for f in left):
             title.add(f"{added} lines", Style(fg=role("text.muted")))
         else:
             title.add(f"+{added} ", Style(fg=role("diff.add.accent")))
@@ -184,6 +193,27 @@ class Draw:
             lines.append(buf.render())
         return lines
 
+    def files_left(self, ci: int | None = None) -> list[FileDiff]:
+        """The files of commits not approved yet, or of commit ci."""
+        return [
+            f
+            for f in self.files
+            if (ci is None or f.commit == ci) and not self.approved(f.commit)
+        ]
+
+    def commit_counts(self, ci: int) -> str:
+        """How much of a commit is left: its files and lines, until it is
+        approved."""
+        left = self.files_left(ci)
+        if not left:
+            return ""
+        noun = "file" if len(left) == 1 else "files"
+        if all(f.whole for f in left):
+            return f" {len(left)} {noun} {sum(f.added for f in left)}"
+        added = sum(f.added for f in left)
+        deleted = sum(f.deleted for f in left)
+        return f" {len(left)} {noun} +{added} -{deleted}"
+
     def commit_of(self, node: Node) -> int | None:
         """The commit a tree row sits under, if any."""
         while node is not None and not node.commit:
@@ -211,7 +241,18 @@ class Draw:
             parts.append(f" ●{n}")
         parts += [" ", self.commits[ci].subject]
         style = VERDICT_CHIP[verdict]
-        buf.add_clipped("".join(parts), style, buf.width)
+        tail = self.commit_counts(ci)
+        head = "".join(parts)
+        if (
+            tail
+            and len(head) - len(self.commits[ci].subject) + len(tail) + 1
+            <= buf.width
+        ):
+            buf.add_clipped(head, style, buf.width - len(tail) - 1)
+            buf.fill(style, buf.width - len(tail) - 1)
+            buf.add(tail, style)
+        else:
+            buf.add_clipped(head, style, buf.width)
         buf.fill(style)
         return buf.render()
 
@@ -255,11 +296,18 @@ class Draw:
             text = text.lstrip("✓")
             buf.add(" " + text, Style(fg=role(color), bg=bg, bold=True))
         subject = self.commits[ci].subject
+        tail = self.commit_counts(ci) if self.review is not None else ""
+        if len(tail) + 1 > buf.width - buf.col:
+            tail = ""
+        end = buf.width - len(tail) - 1 if tail else buf.width
         if subject and self.review is not None:
             muted = Style(fg=role("text.muted"), bg=bg)
-            if buf.width - buf.col > 4:
+            if end - buf.col > 4:
                 buf.add(" ", muted)
-                buf.add_clipped(subject, muted, buf.width - buf.col)
+                buf.add_clipped(subject, muted, end - buf.col)
+        if tail:
+            buf.fill(Style(bg=bg), end)
+            buf.add(tail, Style(fg=role("text.faint"), bg=bg))
 
     # the keys, in a box over the diff
 

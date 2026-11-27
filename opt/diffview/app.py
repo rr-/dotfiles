@@ -428,8 +428,9 @@ class App(Draw, Notes):
         def room(depth: int, node: Node) -> int:
             n = depth * 2 + 2 + len(node.name) + (1 if node.is_dir else 0)
             if node.commit and node.rank >= 0 and self.review is not None:
-                # a badge, and the start of the subject
+                # a badge, the start of the subject, and what is left
                 n += 4 + min(30, len(self.commits[node.rank].subject))
+                n += len(self.commit_counts(node.rank))
             elif node.file is not None and self.review is not None:
                 n += len(self.file_badge(node.file)[0])
             return n
