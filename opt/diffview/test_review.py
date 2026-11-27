@@ -603,7 +603,7 @@ class AppTests(RepoTest):
         self.keys(app, ".")
         self.assertEqual(where(), ("file", 0))
         self.keys(app, ".")
-        self.assertEqual(where(), ("file", 1))
+        self.assertEqual(where(), ("commit", 1))
         self.keys(app, ",")
         self.assertEqual(where(), ("file", 0))
         self.keys(app, ">")
