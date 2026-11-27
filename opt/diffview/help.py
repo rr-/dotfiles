@@ -24,6 +24,7 @@ files and hunks
 
 tree
   t                show or hide the tree; it follows the diff
+  zc zo            fold / unfold the current commit in the tree
   (git review)     approved commits fold once you leave them; the
                    title and each commit count the files left
 

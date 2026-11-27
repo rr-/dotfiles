@@ -99,6 +99,10 @@ class Draw:
         lines = [title.render()]
 
         current = self.current_page()
+        # A folded commit stands in for the open file under it.
+        folded_here = self.tree.children.get(f"c:{self.page_commit()}")
+        if folded_here is not None and folded_here.expanded:
+            folded_here = None
         status_colors = {
             "A": "state.success",
             "D": "state.error",
@@ -114,7 +118,7 @@ class Draw:
             depth, node = rows[i]
             verdict = self.verdict(node.rank) if node.commit else ""
             if verdict:
-                selected = self.node_page(node) == current
+                selected = node is folded_here
                 lines.append(
                     self.draw_verdict_node(buf, node, depth, selected, verdict)
                 )
@@ -130,7 +134,7 @@ class Draw:
                 )
                 continue
             tint = self.verdict(self.commit_of(node))
-            here = self.node_page(node) == current
+            here = self.node_page(node) == current or node is folded_here
             bg = None
             if tint:
                 bg = VERDICT_HERE[tint] if here else VERDICT_TINT[tint]

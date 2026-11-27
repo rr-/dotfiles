@@ -469,6 +469,10 @@ class Notes:
             # The tree stays where it is, not back on the open file.
             node.expanded = not node.expanded
             self.tree_free = True
+            if node.commit and node.expanded:
+                self.tree_folded.discard(node.rank)
+            elif node.commit:
+                self.tree_folded.add(node.rank)
         else:
             self.goto_page(self.node_page(node))
             self.sync_tree()

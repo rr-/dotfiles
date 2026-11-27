@@ -697,6 +697,20 @@ class AppTests(RepoTest):
         self.assertGreaterEqual(app.tree_top + h - 1 - app.tree_cur, h // 3)
         self.assertLess(app.tree_cur, len(rows))
 
+    def test_zc_and_zo_fold_the_current_commit(self) -> None:
+        self.add_commits("b.txt")
+        app = self.app()
+        node = app.tree.children["c:0"]
+        self.keys(app, ".", "zc", "j")
+        self.assertFalse(node.expanded)  # stays folded while open
+        self.assertIs(app.tree_rows()[app.tree_cur][1], node)
+        self.keys(app, ">", "<")
+        self.assertFalse(node.expanded)
+        self.keys(app, "zo")
+        self.assertTrue(node.expanded)
+        self.keys(app, ">")
+        self.assertTrue(node.expanded)
+
     def test_clicks_in_the_tree_open_files_and_fold(self) -> None:
         self.add_commits("b.txt")
         app = self.app()

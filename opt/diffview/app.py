@@ -43,6 +43,8 @@ class App(Draw, Notes):
         self.tree_free = False  # the wheel scrolled the tree off its cursor
         # Commits approved while open, folded in the tree once left.
         self.fold_on_leave: set[int] = set()
+        # Commits folded in the tree with zc, kept folded even while open.
+        self.tree_folded: set[int] = set()
         self.help_top = 0
         self.source = source
         self.rebuilt = 0.0  # when rows were last rebuilt for the source
@@ -604,9 +606,24 @@ class App(Draw, Notes):
         )
         parent = node.parent
         while parent is not None:
-            parent.expanded = True
+            if parent.commit and parent.rank in self.tree_folded:
+                node = parent  # the open file is under its folded commit
+            else:
+                parent.expanded = True
             parent = parent.parent
         self.tree_cur = [n for _, n in self.tree_rows()].index(node)
+
+    def fold_commit(self, fold: bool) -> None:
+        """Fold the current commit in the tree, or unfold it."""
+        ci = self.page_commit()
+        node = self.tree.children.get(f"c:{ci}")
+        if node is None:
+            return
+        node.expanded = not fold
+        if fold:
+            self.tree_folded.add(ci)
+        else:
+            self.tree_folded.discard(ci)
 
     # input
 
@@ -702,6 +719,8 @@ class App(Draw, Notes):
             case "[[":
                 for _ in range(n or 1):
                     self.goto_next("commit", -1)
+            case "zc" | "zo":
+                self.fold_commit(key == "zc")
             case "za":
                 self.toggle_fold()
             case "zM":
