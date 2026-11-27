@@ -697,6 +697,18 @@ class AppTests(RepoTest):
         self.assertGreaterEqual(app.tree_top + h - 1 - app.tree_cur, h // 3)
         self.assertLess(app.tree_cur, len(rows))
 
+    def test_clicks_in_the_tree_open_files_and_fold(self) -> None:
+        self.add_commits("b.txt")
+        app = self.app()
+        rows = app.tree_rows()
+        b = next(i for i, (_, n) in enumerate(rows) if n.name == "b.txt")
+        app.click_tree(b - app.tree_top + 1)
+        self.assertEqual(app.files[app.current_file()].path, "b.txt")
+        node = app.tree.children["c:0"]
+        app.click_tree([n for _, n in rows].index(node) - app.tree_top + 1)
+        self.assertFalse(node.expanded)
+        self.assertTrue(app.tree_free)  # the tree stays where it was
+
     def test_one_commit_still_shows_its_badge(self) -> None:
         self.store.approve("Add two lines", True)
         app = self.app()

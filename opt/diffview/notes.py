@@ -440,7 +440,6 @@ class Notes:
         if in_tree:
             self.click_tree(y)
             return
-        self.focus = "diff"
         if self.pinned_commit() is not None:
             if y == 0:
                 ci = self.files[self.current_file()].commit
@@ -465,11 +464,11 @@ class Notes:
         i = self.tree_top + y - 1  # below the title
         if y == 0 or i >= len(rows):
             return
-        self.focus = "tree"
-        self.tree_free = False
-        self.tree_cur = i
         node = rows[i][1]
         if node.is_dir:
+            # The tree stays where it is, not back on the open file.
             node.expanded = not node.expanded
+            self.tree_free = True
         else:
             self.goto_page(self.node_page(node))
+            self.sync_tree()

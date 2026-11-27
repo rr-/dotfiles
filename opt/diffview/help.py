@@ -23,12 +23,7 @@ files and hunks
   zM zR            fold / unfold every file
 
 tree
-  Tab  C-w w       switch between tree and diff
-  C-w h  C-w l     focus the tree / the diff
-  t                show or hide the tree
-  j k              move, opening files as you go
-  l h              expand / collapse a directory
-  Enter o          open the file and focus the diff
+  t                show or hide the tree; it follows the diff
   (git review)     approved commits fold once you leave them; the
                    title and each commit count the files left
 

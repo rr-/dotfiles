@@ -43,8 +43,6 @@ class Draw:
         self.width, self.height = self.term.size()
         self.rewrap(self.diff_width())
         self.follow()
-        if self.focus == "tree" and not self.tree_visible:
-            self.focus = "diff"
         out = ["\x1b[?2026h"]
         tree_w = self.tree_width() if self.tree_visible else 0
         diff_w = self.diff_width()
@@ -67,10 +65,9 @@ class Draw:
         rows = self.tree_rows()
         h = self.body_h - 1
         self.tree_cur = self.clamp(self.tree_cur, 0, len(rows) - 1)
-        # Following the diff, the tree keeps a third of itself below the
-        # open file, so what comes next is in sight.
-        above, below = (2, h // 3) if self.focus == "diff" else (0, 0)
-        above, below = min(above, (h - 1) // 2), min(below, (h - 1) // 2)
+        # The tree keeps a third of itself below the open file, so what
+        # comes next is in sight.
+        above, below = min(2, (h - 1) // 2), min(h // 3, (h - 1) // 2)
         if self.tree_free:
             pass
         elif self.tree_cur < self.tree_top + above:
@@ -117,9 +114,7 @@ class Draw:
             depth, node = rows[i]
             verdict = self.verdict(node.rank) if node.commit else ""
             if verdict:
-                selected = (
-                    i == self.tree_cur and self.focus == "tree"
-                ) or self.node_page(node) == current
+                selected = self.node_page(node) == current
                 lines.append(
                     self.draw_verdict_node(buf, node, depth, selected, verdict)
                 )
@@ -127,9 +122,7 @@ class Draw:
             if node.file is not None and (
                 file_verdict := self.file_verdict(node.file)
             ):
-                selected = (
-                    i == self.tree_cur and self.focus == "tree"
-                ) or self.node_page(node) == current
+                selected = self.node_page(node) == current
                 lines.append(
                     self.draw_verdict_file(
                         buf, node, depth, selected, file_verdict
@@ -137,15 +130,11 @@ class Draw:
                 )
                 continue
             tint = self.verdict(self.commit_of(node))
-            here = (
-                i == self.tree_cur and self.focus == "tree"
-            ) or self.node_page(node) == current
+            here = self.node_page(node) == current
             bg = None
             if tint:
                 bg = VERDICT_HERE[tint] if here else VERDICT_TINT[tint]
-            elif i == self.tree_cur and self.focus == "tree":
-                bg = role("surface.overlay")
-            elif self.node_page(node) == current:
+            elif here:
                 bg = role("surface.raised")
             base = Style(bg=bg)
             buf.add(" ", base)
@@ -458,12 +447,7 @@ class Draw:
 
     def draw_row(self, buf: LineBuf, row: Row, is_cur: bool) -> None:
         f = self.files[row.file] if row.file >= 0 else None
-        primary = (
-            role("accent.primary")
-            if self.focus == "diff"
-            else role("text.faint")
-        )
-        sign = Style(fg=primary)
+        sign = Style(fg=role("accent.primary"))
 
         def sign_col(bg: Color = None) -> None:
             buf.add("▌" if is_cur else " ", sign._replace(bg=bg))
@@ -632,8 +616,6 @@ class Draw:
             buf.fill(base)
             return buf.render()
 
-        mode = " TREE " if self.focus == "tree" else " DIFF "
-        buf.add(mode, Style(fg=role("accent.primary"), bold=True, rev=True))
         buf.add(" ", base)
         if verdict := self.here_verdict() if self.review else "":
             self.add_verdict(buf, verdict)

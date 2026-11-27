@@ -49,7 +49,6 @@ class App(Draw, Notes):
         self.root = git_root()
         self.folded: set[str] = set()
         self.cur = self.top = self.hscroll = 0
-        self.focus = "diff"
         self.show_tree = True
         self.tree_cur = 0
         self.tree_top = 0
@@ -609,41 +608,6 @@ class App(Draw, Notes):
             parent = parent.parent
         self.tree_cur = [n for _, n in self.tree_rows()].index(node)
 
-    def tree_move(self, index: int) -> None:
-        rows = self.tree_rows()
-        self.tree_cur = self.clamp(index, 0, len(rows) - 1)
-        page = self.node_page(rows[self.tree_cur][1])
-        if page is not None and page != self.current_page():
-            self.goto_page(page)
-
-    def tree_key(self, key: str, n: int | None) -> None:
-        self.tree_free = False
-        rows = self.tree_rows()
-        node = rows[self.tree_cur][1]
-        if key in ("j", "down", "C-n"):
-            self.tree_move(self.tree_cur + (n or 1))
-        elif key in ("k", "up", "C-p"):
-            self.tree_move(self.tree_cur - (n or 1))
-        elif key == "gg":
-            self.tree_move(0)
-        elif key == "G":
-            self.tree_move(len(rows) - 1)
-        elif key in ("enter", "o", "l", "right", " "):
-            if node.is_dir:
-                node.expanded = not node.expanded if key != "l" else True
-            else:
-                self.goto_page(self.node_page(node))
-                if key in ("enter", "o", "l", "right"):
-                    self.focus = "diff"
-        elif key in ("h", "left"):
-            if node.is_dir and node.expanded:
-                node.expanded = False
-            elif node.parent is not self.tree:
-                self.tree_cur = [n for _, n in rows].index(node.parent)
-        else:
-            return
-        self.pending = ""
-
     # input
 
     def flash(self, text: str, color: str | None = None) -> None:
@@ -664,50 +628,14 @@ class App(Draw, Notes):
         n = int(self.count) if self.count else None
         self.count = ""
 
-        if self.pending == "C-w":
-            self.pending = ""
-            if key in ("h", "C-h", "left"):
-                self.focus = "tree" if self.tree_visible else "diff"
-            elif key in ("l", "C-l", "right"):
-                self.focus = "diff"
-            elif key in ("w", "C-w"):
-                self.toggle_focus()
-            return
         if self.pending:
             key, self.pending = self.pending + key, ""
-        elif key in ("g", "z", "Z", "[", "]", "C-w"):
+        elif key in ("g", "z", "Z", "[", "]"):
             self.pending = key
             return
 
-        if self.focus == "tree" and self.tree_visible:
-            self.tree_key(key, n)
-            if key in (
-                "j",
-                "k",
-                "down",
-                "up",
-                "C-n",
-                "C-p",
-                "gg",
-                "G",
-                "enter",
-                "o",
-                "l",
-                "h",
-                "left",
-                "right",
-                " ",
-            ):
-                return
         self.common_key(key, n)
         self.sync_tree()
-
-    def toggle_focus(self) -> None:
-        if self.focus == "diff" and self.tree_visible:
-            self.focus = "tree"
-            self.sync_tree()
-        else:
-            self.focus = "diff"
 
     def common_key(self, key: str, n: int | None) -> None:
         h = self.view_h
@@ -780,11 +708,8 @@ class App(Draw, Notes):
                 self.toggle_fold({f.path for f in self.files}, True)
             case "zR":
                 self.toggle_fold(set(self.folded), False)
-            case "tab":
-                self.toggle_focus()
             case "t":
                 self.show_tree = not self.show_tree
-                self.focus = "diff"
             case "/" | "?" | ":":
                 self.prompt = (key, "")
                 self.prompt_pos = 0
