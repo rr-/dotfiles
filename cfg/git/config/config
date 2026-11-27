@@ -108,3 +108,9 @@
     helper = !/usr/bin/gh auth git-credential
 [protocol "file"]
 	allow = always
+
+[hook "no-trailers"]
+    # Rejects Co-Authored-By, Signed-off-by and any other trailer, in every
+    # repository, next to the repository's own commit-msg hook.
+    command = "$HOME/.config/git/hooks/no-trailers"
+    event = commit-msg

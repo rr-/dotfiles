@@ -1,0 +1,12 @@
+#!/bin/sh
+# commit-msg: reject any trailer (Co-Authored-By, Signed-off-by, ...).
+# Runs for every repository through hook.no-trailers in the global config,
+# next to the repository's own hooks.
+message=$1
+char=$(git config core.commentChar || echo '#')
+trailers=$(grep -v "^$char" "$message" | git interpret-trailers --parse)
+if [ -n "$trailers" ]; then
+    echo "commit-msg: trailers are not allowed:" >&2
+    printf '%s\n' "$trailers" | sed 's/^/    /' >&2
+    exit 1
+fi
