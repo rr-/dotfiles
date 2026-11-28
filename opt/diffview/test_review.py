@@ -694,6 +694,20 @@ class AppTests(RepoTest):
         self.keys(app, "M-A")
         self.assertIn(neon, "".join(app.draw_tree(app.tree_width())))
 
+    def test_reset_takes_the_verdicts_back(self) -> None:
+        self.add_tree()
+        app = self.app()
+        self.keys(app, ".", "M-a", ">", ".", "M-r", ".", "M-a")
+        self.keys(app, ":", *"reset", "enter")
+        self.assertEqual(app.message[0], "took back 2 verdicts")
+        self.assertEqual(self.store.verdict("Add two lines"), "approved")
+        self.assertEqual(app.session.file_verdicts_of(1), [])
+        self.keys(app, "M-r", ":", *"resetall", "enter")
+        self.assertEqual(app.message[0], "took back 3 verdicts")
+        self.assertEqual(self.store.verdict("Add two lines"), "")
+        self.assertEqual(self.store.verdict("Add a tree"), "")
+        self.assertEqual(self.app().session.file_verdicts_of(0), [])
+
     def test_alt_shift_judges_the_commit_from_a_file(self) -> None:
         app = self.app()
         title = "Add two lines"

@@ -922,6 +922,16 @@ class App(Draw, Notes):
             self.goto_line(int(cmd))
         elif cmd in ("q", "q!", "qa", "qa!", "quit", "x"):
             raise Quit()
+        elif cmd in ("reset", "resetall") and self.reviewing():
+            here = self.page_commit()
+            units = range(len(self.commits)) if cmd == "resetall" else [here]
+            n = sum(self.session.reset(ci) for ci in units)
+            for ci in units:
+                self.fold_on_leave.discard(ci)
+                if (node := self.tree.children.get(f"c:{ci}")) is not None:
+                    node.expanded = True
+            noun = "verdict" if n == 1 else "verdicts"
+            self.flash(f"took back {n} {noun}")
         elif cmd in ("h", "help"):
             self.show_help = True
             self.help_top = 0

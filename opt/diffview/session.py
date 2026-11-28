@@ -188,6 +188,22 @@ class Session:
         )
         return now
 
+    def reset(self, ci: int) -> int:
+        """Take back the unit's verdict and its files', lapsed ones too.
+        Gives how many went."""
+        if not self.has_key(ci):
+            return 0
+        key = self.unit_key(ci)
+        n = 0
+        if self.store.verdict(key):
+            self.store.approve(key, False)
+            n += 1
+        for f in self.files:
+            if f.commit == ci and self.store.file_verdicts.get((key, f.path)):
+                self.store.approve(key, False, path=f.path)
+                n += 1
+        return n
+
     def file_verdicts_of(self, ci: int) -> list[tuple[str, str]]:
         """The files of a unit that have a verdict, with it."""
         return [

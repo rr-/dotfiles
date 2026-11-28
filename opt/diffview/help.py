@@ -49,6 +49,8 @@ review (git review)
   ]n [n            next / previous open thread
   ]u [u            next / previous file not approved yet
   zu               hide / show resolved threads
+  :reset           take back the verdicts of this commit and its files
+  :resetall        the same, for every commit
   in the prompt    Enter saves, C-e goes on in $EDITOR, Esc drops it
 
 mouse
