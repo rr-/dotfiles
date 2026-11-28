@@ -257,7 +257,10 @@ class Notes:
             kind = "commit"
         if kind == "file":
             what = self.files[index].path
+            files = [fi for fi, f in enumerate(self.files) if f.commit == ci]
+            was = self.files_verdict(files)
             now = self.session.toggle_file_verdict(index, verdict)
+            self.follow_files(ci, was, self.files_verdict(files))
         else:
             what = self.commits[ci].subject or self.commits[ci].lines[0]
             now = self.session.toggle_verdict(ci, verdict)
@@ -341,6 +344,34 @@ class Notes:
 
     def approved(self, ci: int) -> bool:
         return self.verdict(ci) == "approved"
+
+    def files_verdict(self, files: list[int]) -> str:
+        """Approved once every file is, changes requested once every file
+        has a verdict and some ask for changes, and neutral till then."""
+        verdicts = [self.file_verdict(fi) for fi in files]
+        if not verdicts or not all(verdicts):
+            return ""
+        if all(v == "approved" for v in verdicts):
+            return "approved"
+        return "changes requested"
+
+    def follow_files(self, ci: int, was: str, now: str) -> None:
+        """Give the commit the verdict its files make together, or take
+        back the one they made before; a verdict given to the commit
+        itself stays."""
+        have = self.verdict(ci)
+        if now and have != now:
+            self.session.toggle_verdict(ci, now, from_files=True)
+            if now == "approved":
+                self.fold_on_leave.add(ci)
+        elif not now and have == was and self.session.from_files(ci):
+            self.session.toggle_verdict(ci, was)
+            self.fold_on_leave.discard(ci)
+
+    def file_approved(self, fi: int) -> bool:
+        """The file, or its whole commit, is approved."""
+        f = self.files[fi]
+        return self.approved(f.commit) or self.file_verdict(fi) == "approved"
 
     def add_verdict(self, buf: LineBuf, verdict: str) -> None:
         """A chip no one can miss on a commit with a verdict."""

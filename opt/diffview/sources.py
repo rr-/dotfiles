@@ -18,6 +18,7 @@ BINARY_SNIFF = 8000  # as git, a NUL this early makes a file binary
 def whole_file(f: FileDiff, data: bytes) -> None:
     """Fill a listed file with its content, every line a context line."""
     f.meta = []
+    f.loading = False
     if b"\0" in data[:BINARY_SNIFF]:
         f.binary = True
         f.meta.append("binary file")
@@ -62,6 +63,7 @@ class TreeSource:
                 continue  # a submodule, or the empty end
             f = FileDiff(path, path, status="·", commit=0, whole=True)
             f.meta = ["loading…"]
+            f.loading = True
             files.append(f)
             self.blob_by_path[path] = parts[2]
         label = " ".join(["tree", self.rev, *self.paths])

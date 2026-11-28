@@ -19,6 +19,8 @@ from .theme import (
 )
 from .tree import Node, tree_guides
 
+FINDER_ROWS = 12  # the matches the file finder shows
+
 
 class Draw:
     # drawing
@@ -56,6 +58,8 @@ class Draw:
             out.append(diff_lines[y])
         if self.show_help or self.alert:
             out.append(self.draw_modal())
+        if self.prompt is not None and self.prompt[0] == "file":
+            out.append(self.draw_finder())
         out.append(f"\x1b[{self.height};1H")
         out.append(self.draw_status())
         out.append("\x1b[?2026l")
@@ -123,17 +127,15 @@ class Draw:
                     self.draw_verdict_node(buf, node, depth, selected, verdict)
                 )
                 continue
-            if node.file is not None and (
-                file_verdict := self.file_verdict(node.file)
-            ):
-                selected = self.node_page(node) == current
-                lines.append(
-                    self.draw_verdict_file(
-                        buf, node, depth, selected, file_verdict
-                    )
-                )
-                continue
+            # Files and directories with a verdict get a faint tint of
+            # it; the loud rows are the commits'.
             tint = self.verdict(self.commit_of(node))
+            mark = ""
+            if node.file is not None:
+                mark = self.file_verdict(node.file)
+            elif node.is_dir and not node.commit:
+                mark = self.dir_verdict(node)
+            tint = tint or mark
             here = self.node_page(node) == current or node is folded_here
             bg = None
             if tint:
@@ -151,6 +153,8 @@ class Draw:
                 buf.add(arrow, style)
                 name = node.name if node.commit else node.name + "/"
                 buf.add_clipped(name, style, width - buf.col)
+                if mark:
+                    self.add_mark(buf, mark, bg)
                 if node.commit and node.rank >= 0:
                     self.draw_commit_node(buf, node.rank, bg)
             elif node.message is not None:
@@ -173,8 +177,12 @@ class Draw:
                 room = width - buf.col
                 name_style = Style(bg=bg, bold=self.node_page(node) == current)
                 tail = len(badge) + len(counts)
+                if mark:
+                    tail += 2
                 if len(node.name) + tail + 1 <= room:
                     buf.add(node.name, name_style)
+                    if mark:
+                        self.add_mark(buf, mark, bg)
                     buf.fill(base, width - tail - 1)
                     if badge:
                         style = Style(fg=role(badge_color), bg=bg, bold=True)
@@ -257,30 +265,10 @@ class Draw:
             return f" {f.added}" if f.hunks else ""
         return f" +{f.added} -{f.deleted}"
 
-    def draw_verdict_file(
-        self,
-        buf: LineBuf,
-        node: Node,
-        depth: int,
-        selected: bool,
-        verdict: str,
-    ) -> str:
-        """A file's row, loud from edge to edge, once it has a verdict."""
-        f = self.files[node.file]
-        style = VERDICT_CHIP[verdict]
-        head = "▶" if selected else " "
-        head += tree_guides(node, depth) + f"{f.status} {node.name} "
-        head += VERDICT_MARK[verdict]
-        tail = self.file_badge(node.file)[0]
-        tail += self.file_counts(f)
-        if len(head) + len(tail) + 1 <= buf.width:
-            buf.add(head, style)
-            buf.fill(style, buf.width - len(tail) - 1)
-            buf.add(tail, style)
-        else:
-            buf.add_clipped(head, style, buf.width)
-        buf.fill(style)
-        return buf.render()
+    def add_mark(self, buf: LineBuf, verdict: str, bg: Color) -> None:
+        """✓ or ✗ after a file's or a directory's name."""
+        color = "state.success" if verdict == "approved" else "state.error"
+        buf.add(" " + VERDICT_MARK[verdict], Style(fg=role(color), bg=bg))
 
     def draw_commit_node(self, buf: LineBuf, ci: int, bg: Color) -> None:
         """A commit's review badge, then as much of its subject as fits."""
@@ -398,6 +386,41 @@ class Draw:
         return "".join(
             f"\x1b[{top + y + 1};{left + 1}H{line}"
             for y, line in enumerate(out)
+        )
+
+    # the file finder, above the prompt
+
+    def draw_finder(self) -> str:
+        """The best matches, the best at the bottom by the prompt."""
+        found = self.finds()
+        rows = min(len(found), FINDER_ROWS, self.body_h)
+        bg = role("surface.raised")
+        top = self.body_h - max(rows, 1)
+        out = []
+        if not found:
+            buf = LineBuf(self.width)
+            buf.add(" no file matches", Style(fg=role("text.faint"), bg=bg))
+            buf.fill(Style(bg=bg))
+            out.append(buf.render())
+        shown = found[:rows]
+        for i in reversed(range(len(shown))):
+            picked = i == self.picked
+            style = Style(
+                fg=role("accent.primary" if picked else "text.normal"),
+                bg=role("surface.overlay") if picked else bg,
+                bold=picked,
+            )
+            buf = LineBuf(self.width)
+            buf.add_clipped(
+                (" ▸ " if picked else "   ") + self.files[shown[i]].path,
+                style,
+                self.width - 12,
+            )
+            buf.fill(style._replace(bold=False), self.width - 10)
+            buf.add(f"{len(found):>8}  " if i == 0 else " " * 10, style)
+            out.append(buf.render())
+        return "".join(
+            f"\x1b[{top + y + 1};1H{line}" for y, line in enumerate(out)
         )
 
     def draw_diff(self, width: int) -> list[str]:
@@ -614,7 +637,7 @@ class Draw:
         buf = LineBuf(self.width)
         if self.prompt is not None:
             kind, text = self.prompt
-            label = NOTE_PROMPTS.get(kind, kind)
+            label = {**NOTE_PROMPTS, "file": "file: "}.get(kind, kind)
             buf.add(label, base._replace(bold=kind in NOTE_PROMPTS))
             self.draw_prompt_text(buf, text, self.prompt_pos, base)
             buf.fill(base)

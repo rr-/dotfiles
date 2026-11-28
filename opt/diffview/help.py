@@ -14,7 +14,10 @@ movement
 
 files and hunks
   C-j C-k  J K     next / previous page: a commit message, or a file
-  . ,              the same, as single keys
+  . ,  ]f [f       the same
+  ]d [d            first file of the next / previous directory
+  C-p              find a file by name: type a few letters of its
+                   path, C-n C-p or ↓ ↑ pick, Enter opens it
   } {  ]c [c       next / previous hunk
   ]] [[  > <       next / previous commit
   za               fold the current file
@@ -25,7 +28,10 @@ files and hunks
 tree
   t                show or hide the tree; it follows the diff
   zc zo            fold / unfold the current commit in the tree
-  (git review)     approved commits fold once you leave them; the
+  zd               fold every directory but the open file's, or
+                   unfold them all again
+  (git review)     approved commits fold once you leave them, and
+                   directories once all their files are approved; the
                    title and each commit count the files left
 
 review (git review)
@@ -34,11 +40,14 @@ review (git review)
   C                comment on the whole commit
   x                resolve the thread, or open it again
   M-a              approve the file whose page this is, or on a message
-                   page the commit, or take it back (Alt+a)
+                   page the commit, or take it back (Alt+a); a file's
+                   verdict lapses once its diff changes; once every
+                   file has one, the commit takes theirs
   M-r              request changes, the same way (Alt+r)
   M-A M-R          approve the commit or request changes on it, from
                    any of its pages (Alt+Shift+a and r)
   ]n [n            next / previous open thread
+  ]u [u            next / previous file not approved yet
   zu               hide / show resolved threads
   in the prompt    Enter saves, C-e goes on in $EDITOR, Esc drops it
 

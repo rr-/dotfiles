@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from diffview.app import App
+from diffview.finder import rank
 from diffview.gitio import log_args, run_git
 from diffview.model import ANSI_RE, parse_diff
 from diffview.prompt import edit_line
@@ -19,6 +20,7 @@ from diffview.review import Review, make_anchor, place
 from diffview.session import Session
 from diffview.sources import TreeSource
 from diffview.term import Mouse
+from diffview.tree import walk_tree
 
 BODY = [f"line {i}" for i in range(1, 21)]
 
@@ -177,6 +179,16 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(self.run_keys("abc", 1, "backspace"), ("bc", 0))
         self.assertEqual(self.run_keys("abc", 1, "delete"), ("ac", 1))
         self.assertIsNone(edit_line("abc", 1, "enter"))
+
+
+class FinderTests(unittest.TestCase):
+    def test_rank(self) -> None:
+        paths = ["src/app.py", "lib/apply.py", "docs/a/p/p.md", "readme"]
+        self.assertEqual(rank("app", paths), [0, 1, 2])
+        self.assertEqual(rank("APP", paths), [0, 1, 2])
+        self.assertEqual(rank("lib ap", paths), [1])
+        self.assertEqual(rank("zz", paths), [])
+        self.assertEqual(rank("", paths), [3, 0, 1, 2])
 
 
 class KeyTests(unittest.TestCase):
@@ -363,7 +375,8 @@ class TreeTests(RepoTest):
             (where[0], line.text, line.new), ("line", "    return 1", 3)
         )
         fi = next(i for i, f in enumerate(files) if f.path == "src/one.py")
-        self.assertEqual(s.file_verdict(fi), "approved")
+        self.assertEqual(s.file_verdict(fi), "")  # it changed since
+        self.assertEqual(s.lapsed(), [fi])
         diff_files, commits = self.diff()
         self.assertEqual(
             place(self.store.comments[cid], diff_files, commits)[0],
@@ -625,12 +638,13 @@ class AppTests(RepoTest):
         title = "Add two lines"
         self.keys(app, ".", "M-a")
         self.assertEqual(self.store.file_verdict(title, "a.txt"), "approved")
-        self.assertEqual(self.store.verdict(title), "")
+        self.assertEqual(self.store.verdict(title), "approved")  # its only
         self.assertEqual(app.here_verdict(), "approved")
         self.keys(app, "M-r")
         self.assertEqual(
             self.store.file_verdict(title, "a.txt"), "changes requested"
         )
+        self.assertEqual(self.store.verdict(title), "changes requested")
         self.keys(app, "<", "M-a")
         self.assertEqual(self.store.verdict(title), "approved")
         self.assertEqual(
@@ -640,6 +654,45 @@ class AppTests(RepoTest):
         self.keys(app, ".", "M-r")
         self.assertEqual(self.store.file_verdict(title, "a.txt"), "")
         self.assertEqual(self.store.verdict(title), "approved")
+
+    def test_the_files_give_their_commit_its_verdict(self) -> None:
+        self.add_tree()
+        app = self.app()
+        title = "Add a tree"
+        self.keys(app, ">")
+        for _ in range(3):
+            self.keys(app, ".", "M-a")
+        self.assertEqual(self.store.verdict(title), "")
+        self.keys(app, ".", "M-r")
+        self.assertEqual(self.store.verdict(title), "changes requested")
+        self.keys(app, "M-a")
+        self.assertEqual(self.store.verdict(title), "approved")
+        self.keys(app, "M-a")  # one taken back takes it back
+        self.assertEqual(self.store.verdict(title), "")
+        self.keys(app, "M-A", "M-a", "M-a")
+        self.assertEqual(self.store.verdict(title), "approved")  # its own
+
+    def test_judged_files_and_directories_are_tinted(self) -> None:
+        self.add_tree()
+        app = self.app()
+        self.keys(app, "C-p", *"src/a/x", "enter", "M-a", ".", "M-r")
+        a = app.files[app.current_file()]
+        node = next(
+            n
+            for _, n in walk_tree(app.tree, everything=True)
+            if n.name == "a" and n.is_dir
+        )
+        self.assertEqual(app.dir_verdict(node), "changes requested")
+        self.assertEqual(app.verdict(app.files[0].commit), "")
+        rows = [n for _, n in app.tree_rows()]
+        lines = app.draw_tree(app.tree_width())
+        text = ANSI_RE.sub("", lines[rows.index(node) - app.tree_top + 1])
+        self.assertIn("a/ ✗", text)
+        neon = "48;2;57;255;20"  # the commits' loud green
+        self.assertNotIn(neon, "".join(lines))
+        self.assertEqual(a.path, "src/a/y.txt")
+        self.keys(app, "M-A")
+        self.assertIn(neon, "".join(app.draw_tree(app.tree_width())))
 
     def test_alt_shift_judges_the_commit_from_a_file(self) -> None:
         app = self.app()
@@ -657,6 +710,135 @@ class AppTests(RepoTest):
             self.write(name, [name, name])
             git(self.repo, "add", name)
             git(self.repo, "commit", "-qm", f"Add {name}")
+
+    def add_tree(self) -> None:
+        for name in ("doc/w.txt", "src/a/x.txt", "src/a/y.txt", "src/b/z.txt"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            self.write(name, [name])
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Add a tree")
+
+    def path(self, app: App) -> str | None:
+        fi = app.current_file()
+        return None if fi is None else app.files[fi].path
+
+    def test_brackets_d_walk_directories(self) -> None:
+        self.add_tree()
+        app = self.app()
+        self.keys(app, "]", "]")
+        self.assertEqual(app.pages[app.current_page()], ("commit", 1))
+        for want in ("doc/w.txt", "src/a/x.txt", "src/b/z.txt"):
+            self.keys(app, "]", "d")
+            self.assertEqual(self.path(app), want)
+        self.keys(app, "]", "d")
+        self.assertEqual(self.path(app), "src/b/z.txt")
+        self.assertEqual(app.message[0], "no more directories")
+        self.keys(app, "[", "d")
+        self.assertEqual(self.path(app), "src/a/x.txt")
+        self.keys(app, ".", "[", "d")
+        self.assertEqual(self.path(app), "doc/w.txt")
+        self.keys(app, "2", "]", "d")
+        self.assertEqual(self.path(app), "src/b/z.txt")
+        self.keys(app, "]", "f")
+        self.assertEqual(self.path(app), "src/b/z.txt")  # the last page
+
+    def test_ctrl_p_finds_a_file(self) -> None:
+        self.add_tree()
+        app = self.app()
+        self.keys(app, "C-p", *"ay")
+        self.assertEqual(app.prompt, ("file", "ay"))
+        found = [app.files[fi].path for fi in app.finds()]
+        self.assertEqual(found[0], "src/a/y.txt")
+        self.keys(app, "enter")
+        self.assertIsNone(app.prompt)
+        self.assertEqual(self.path(app), "src/a/y.txt")
+
+        self.keys(app, "C-p", *"txt", "C-n", "C-n", "C-p")
+        self.assertEqual(app.picked, 1)
+        picked = app.finds()[1]
+        self.keys(app, "enter")
+        self.assertEqual(app.current_file(), picked)
+
+        self.keys(app, "C-p", *"qqq", "enter")
+        self.assertEqual(app.message[0], "no file matches qqq")
+        self.keys(app, "C-p", "x", "esc")
+        self.assertIsNone(app.prompt)
+
+    def test_zd_folds_the_other_directories(self) -> None:
+        self.add_tree()
+        app = self.app()
+
+        def expanded() -> dict[str, bool]:
+            return {
+                n.name: n.expanded
+                for _, n in walk_tree(app.tree, everything=True)
+                if n.is_dir and not n.commit
+            }
+
+        self.keys(app, "C-p", *"src/a/x", "enter", "z", "d")
+        self.assertEqual(
+            expanded(), {"doc": False, "src": True, "a": True, "b": False}
+        )
+        self.keys(app, "]", "d")
+        self.assertEqual(
+            expanded(), {"doc": False, "src": True, "a": False, "b": True}
+        )
+        self.keys(app, "z", "d")
+        self.assertTrue(all(expanded().values()))
+
+    def test_brackets_u_skip_approved_files(self) -> None:
+        self.add_tree()
+        app = self.app()
+        self.keys(app, "]", "u")
+        self.assertEqual(self.path(app), "a.txt")
+        self.keys(app, "M-a", "]", "u")
+        self.assertEqual(self.path(app), "doc/w.txt")
+        self.keys(app, "]", "u", "M-a", "]", "u")
+        self.assertEqual(self.path(app), "src/a/y.txt")
+        self.keys(app, "[", "u")
+        self.assertEqual(self.path(app), "doc/w.txt")
+        self.keys(app, "[", "u")
+        self.assertEqual(self.path(app), "src/b/z.txt")
+        self.assertEqual(app.message[0], "search wrapped around")
+        for _ in range(3):
+            self.keys(app, "M-a", "]", "u")
+        self.assertEqual(app.message[0], "every file is approved")
+
+    def test_approved_directories_fold(self) -> None:
+        self.add_tree()
+        app = self.app()
+        dirs = {
+            n.name: n
+            for _, n in walk_tree(app.tree, everything=True)
+            if n.is_dir and not n.commit
+        }
+        self.keys(app, "C-p", *"src/a/x", "enter", "M-a", ".", "M-a")
+        self.assertTrue(dirs["a"].expanded)  # the open file's
+        self.keys(app, ".")
+        self.assertFalse(dirs["a"].expanded)
+        self.assertTrue(dirs["src"].expanded)
+        self.keys(app, "M-a", "C-p", *"doc", "enter")
+        self.assertFalse(dirs["src"].expanded)  # all of it is approved
+        self.assertEqual(self.path(app), "doc/w.txt")
+        self.assertTrue(app.dir_approved(dirs["src"]))
+        self.assertFalse(app.dir_approved(dirs["doc"]))
+        src = [n for _, n in app.tree_rows()].index(dirs["src"])
+        row = app.draw_tree(app.tree_width())[src - app.tree_top + 1]
+        self.assertIn("src/ ✓", ANSI_RE.sub("", row))
+
+    def test_a_file_verdict_lapses_once_its_diff_changes(self) -> None:
+        app = self.app()
+        self.keys(app, ".", "M-a", "+", "+")
+        self.assertEqual(app.file_verdict(0), "approved")  # context is not
+        app = self.app()
+        self.assertEqual(app.file_verdict(0), "approved")
+        self.write("a.txt", BODY[:10] + ["new one", "new 2"] + BODY[10:])
+        git(self.repo, "commit", "-q", "--amend", "-a", "--no-edit")
+        app = self.app()
+        self.assertEqual(app.file_verdict(0), "")
+        self.assertIn("changed since their verdict", app.message[0])
+        self.keys(app, ".", "M-a")
+        self.assertEqual(self.app().file_verdict(0), "approved")
 
     def test_approved_commits_fold_once_left(self) -> None:
         self.add_commits("b.txt", "c.txt")

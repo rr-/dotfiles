@@ -138,23 +138,42 @@ class Session:
             return ""
         return self.store.verdict(self.unit_key(ci))
 
-    def toggle_verdict(self, ci: int, verdict: str) -> str:
+    def toggle_verdict(
+        self, ci: int, verdict: str, from_files: bool = False
+    ) -> str:
         """Give a unit a verdict, or take it back if it has it. Gives the
-        verdict it has now."""
+        verdict it has now. from_files marks one its files gave it."""
         assert verdict in VERDICTS
         now = "" if self.verdict(ci) == verdict else verdict
         self.store.approve(
             self.unit_key(ci),
             now == "approved",
             now == "changes requested",
+            from_files=from_files and bool(now),
         )
         return now
+
+    def from_files(self, ci: int) -> bool:
+        """Whether the unit's verdict is the one its files gave it."""
+        return self.has_key(ci) and self.store.from_files.get(
+            self.unit_key(ci), False
+        )
 
     def file_verdict(self, fi: int) -> str:
         ci = self.files[fi].commit
         if not self.has_key(ci):
             return ""
-        return self.store.file_verdict(self.unit_key(ci), self.files[fi].path)
+        f = self.files[fi]
+        return self.store.file_verdict(self.unit_key(ci), f.path, f.digest)
+
+    def lapsed(self) -> list[int]:
+        """The files whose verdict lapsed: their diff changed since."""
+        return [
+            fi
+            for fi, f in enumerate(self.files)
+            if self.has_key(f.commit)
+            and self.store.lapsed(self.unit_key(f.commit), f.path, f.digest)
+        ]
 
     def toggle_file_verdict(self, fi: int, verdict: str) -> str:
         """As toggle_verdict, for one file of a unit."""
@@ -165,6 +184,7 @@ class Session:
             now == "approved",
             now == "changes requested",
             path=self.files[fi].path,
+            digest=self.files[fi].digest,
         )
         return now
 

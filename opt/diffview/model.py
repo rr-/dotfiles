@@ -1,6 +1,7 @@
 """Unified diffs, and the commits around them, parsed into a model."""
 
 import dataclasses as dc
+import hashlib
 import re
 import textwrap
 from datetime import datetime, timezone
@@ -35,6 +36,25 @@ class FileDiff:
     commit: int = -1  # index into the commits, -1 for a bare diff
     blobs: tuple[str, str] | None = None  # from the index line
     whole: bool = False  # a whole file, as a tree shows it, not a diff
+    loading: bool = False  # a whole file whose content is still to come
+    _digest: str | None = dc.field(default=None, repr=False, compare=False)
+
+    @property
+    def digest(self) -> str | None:
+        """A hash of what the file's diff changes: its added and deleted
+        lines, or for a whole file all of them. Context does not count, so
+        it holds over -U and a rebase that leaves the change alone. None
+        while a whole file is still loading."""
+        if self._digest is None and not self.loading:
+            h = hashlib.sha1(f"{self.status} {self.binary}\n".encode())
+            if self.binary and self.blobs:
+                h.update(self.blobs[1].encode())
+            for hunk in self.hunks:
+                for line in hunk.lines:
+                    if self.whole or line.kind in "+-":
+                        h.update(f"{line.kind}{line.text}\n".encode())
+            self._digest = h.hexdigest()[:12]
+        return self._digest
 
     @property
     def path(self) -> str:

@@ -7,7 +7,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from .draw import Draw
+from .draw import FINDER_ROWS, Draw
+from .finder import rank
 from .gitio import GitError, git_root, initial_context, run_git
 from .highlight import Highlight, highlight_file
 from .model import TRAILER_RE, Commit, FileDiff, Hunk, parse_diff, wrap
@@ -45,6 +46,8 @@ class App(Draw, Notes):
         self.fold_on_leave: set[int] = set()
         # Commits folded in the tree with zc, kept folded even while open.
         self.tree_folded: set[int] = set()
+        self.fold_dirs = False  # zd: every directory folded but the open one
+        self.picked = 0  # the match the file finder is on
         self.help_top = 0
         self.source = source
         self.rebuilt = 0.0  # when rows were last rebuilt for the source
@@ -97,6 +100,12 @@ class App(Draw, Notes):
         self.highlights: dict[int, Highlight] = {}
         self.build_rows()
         self.fold_approved()
+        if self.session and (n := len(self.session.lapsed())):
+            noun = "file" if n == 1 else "files"
+            self.flash(
+                f"{n} {noun} changed since their verdict, back to neutral",
+                "state.warning",
+            )
 
     def build_rows(self) -> None:
         # The diff pane shows one page at a time: a commit's message, or one
@@ -503,6 +512,50 @@ class App(Draw, Notes):
     def goto_file(self, fi: int) -> None:
         self.goto_page(self.file_page[fi])
 
+    def goto_dir(self, step: int) -> None:
+        """Jump to the first page of the next or the previous directory,
+        in tree order."""
+        parent = {}
+        for _, node in walk_tree(self.tree, everything=True):
+            page = self.node_page(node)
+            if page is not None:
+                parent[page] = node.parent
+        page = self.current_page()
+        here = parent[page]
+        if step > 0:
+            while page < len(self.pages) - 1 and parent[page] is here:
+                page += 1
+            if parent[page] is here:
+                self.flash("no more directories", "state.warning")
+                return
+        else:
+            while page > 0 and parent[page - 1] is here:
+                page -= 1
+            if page == 0:
+                self.flash("no more directories", "state.warning")
+                return
+            there = parent[page - 1]
+            while page > 0 and parent[page - 1] is there:
+                page -= 1
+        self.goto_page(page)
+
+    def goto_unapproved(self, step: int) -> None:
+        """Jump to the next or the previous file not approved yet, round
+        the end."""
+        if not self.reviewing():
+            return
+        here = self.current_page()
+        count = len(self.pages)
+        for off in range(1, count + 1):
+            page = (here + off * step) % count
+            kind, fi = self.pages[page]
+            if kind == "file" and not self.file_approved(fi):
+                if (page > here) != (step > 0):
+                    self.flash("search wrapped around", "state.warning")
+                self.goto_page(page)
+                return
+        self.flash("every file is approved", "state.success")
+
     def goto_next(self, kind: str, step: int) -> None:
         """Jump to the next hunk or commit header."""
         rng = (
@@ -594,6 +647,7 @@ class App(Draw, Notes):
             for _, n in walk_tree(self.tree, everything=True)
             if self.node_page(n) == page
         )
+        self.fold_done_dirs()
         parent = node.parent
         while parent is not None:
             if parent.commit and parent.rank in self.tree_folded:
@@ -602,6 +656,33 @@ class App(Draw, Notes):
                 parent.expanded = True
             parent = parent.parent
         self.tree_cur = [n for _, n in self.tree_rows()].index(node)
+
+    def fold_done_dirs(self) -> None:
+        """Fold the directories whose files are all approved, or with zd
+        every directory; sync_tree then opens the way to the open file."""
+        for _, n in walk_tree(self.tree, everything=True):
+            if n.is_dir and not n.commit:
+                if self.fold_dirs or self.dir_approved(n):
+                    n.expanded = False
+
+    def dir_files(self, node: Node) -> list[int]:
+        if node.file is not None:
+            return [node.file]
+        return [fi for c in node.children.values() for fi in self.dir_files(c)]
+
+    def dir_approved(self, node: Node) -> bool:
+        """Every file under the directory is approved, in a review."""
+        return self.review is not None and all(
+            map(self.file_approved, self.dir_files(node))
+        )
+
+    def dir_verdict(self, node: Node) -> str:
+        """The verdict its files make together, as files_verdict."""
+        if self.review is None:
+            return ""
+        if self.dir_approved(node):
+            return "approved"
+        return self.files_verdict(self.dir_files(node))
 
     def fold_commit(self, fold: bool) -> None:
         """Fold the current commit in the tree, or unfold it."""
@@ -632,14 +713,13 @@ class App(Draw, Notes):
         if key.isdigit() and (self.count or key != "0") and not self.pending:
             self.count += key
             return
-        n = int(self.count) if self.count else None
-        self.count = ""
-
         if self.pending:
             key, self.pending = self.pending + key, ""
         elif key in ("g", "z", "Z", "[", "]"):
-            self.pending = key
+            self.pending = key  # the count waits for the rest of the key
             return
+        n = int(self.count) if self.count else None
+        self.count = ""
 
         self.common_key(key, n)
         self.sync_tree()
@@ -652,7 +732,7 @@ class App(Draw, Notes):
                 raise Quit()
             case "j" | "down" | "C-n" | "enter":
                 self.move(self.cur + (n or 1))
-            case "k" | "up" | "C-p":
+            case "k" | "up":
                 self.move(self.cur - (n or 1))
             case "C-d":
                 self.scroll(n or h // 2, True)
@@ -693,6 +773,27 @@ class App(Draw, Notes):
                 self.hscroll = max(
                     0, self.widest_line() - self.diff_width() + 12
                 )
+            case "]d":
+                for _ in range(n or 1):
+                    self.goto_dir(1)
+            case "[d":
+                for _ in range(n or 1):
+                    self.goto_dir(-1)
+            case "]u":
+                for _ in range(n or 1):
+                    self.goto_unapproved(1)
+            case "[u":
+                for _ in range(n or 1):
+                    self.goto_unapproved(-1)
+            case "zd":
+                self.fold_dirs = not self.fold_dirs
+                if not self.fold_dirs:
+                    for _, node in walk_tree(self.tree, everything=True):
+                        if node.is_dir and not node.commit:
+                            node.expanded = True
+            case "C-p":
+                self.prompt = ("file", "")
+                self.prompt_pos = self.picked = 0
             case "C-j" | "J" | "]f" | ".":
                 self.goto_page(self.current_page() + (n or 1))
             case "C-k" | "K" | "[f" | ",":
@@ -778,6 +879,11 @@ class App(Draw, Notes):
 
     def prompt_key(self, key: str) -> None:
         kind, text = self.prompt
+        if kind == "file" and key in ("C-n", "down", "C-p", "up", "tab"):
+            step = -1 if key in ("C-p", "up") else 1
+            last = min(len(self.finds()), FINDER_ROWS) - 1
+            self.picked = max(0, min(self.picked + step, last))
+            return
         if key in ("esc", "C-c") or (key == "backspace" and not text):
             self.prompt = None
             if kind in NOTE_PROMPTS:
@@ -788,14 +894,28 @@ class App(Draw, Notes):
         elif edited := edit_line(text, self.prompt_pos, key):
             text, self.prompt_pos = edited
             self.prompt = (kind, text)
+            self.picked = 0
         elif key == "enter":
             self.prompt = None
-            if kind in NOTE_PROMPTS:
+            if kind == "file":
+                found = self.finds(text)
+                if found:
+                    self.goto_file(found[min(self.picked, len(found) - 1)])
+                    self.sync_tree()
+                else:
+                    self.flash(f"no file matches {text}", "state.error")
+            elif kind in NOTE_PROMPTS:
                 self.submit_comment(text)
             elif kind == ":":
                 self.command(text.strip())
             elif text or self.search:
                 self.start_search(text, 1 if kind == "/" else -1)
+
+    def finds(self, text: str | None = None) -> list[int]:
+        """The files the finder's text matches, best first."""
+        if text is None:
+            text = self.prompt[1]
+        return rank(text, [f.path for f in self.files])
 
     def command(self, cmd: str) -> None:
         if cmd.isdigit():

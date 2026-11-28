@@ -49,7 +49,17 @@ file's `path`. That marks how far the review got; the commit's own
 verdict, the record without `path`, is what decides the pull request.
 
     {"type": "approval", "commit_title": "Add font cells",
-     "path": "src/font.c", "approved": true, "changes_requested": false}
+     "path": "src/font.c", "approved": true, "changes_requested": false,
+     "diff": "3f1c0d9a2b7e"}
+
+A commit whose files all have a verdict takes the one they make together:
+approved when all are, changes requested when some ask for it. That
+record has `"from_files": true`, and goes back to neutral once one of the
+files does; a verdict given to the commit itself stays.
+
+`diff` is a hash of the lines the file's diff adds and deletes, as it was
+given the verdict. Once the file changes otherwise, its verdict lapses
+back to neutral, to be given again. One without `diff` never lapses.
 """
 
 import json
@@ -81,6 +91,8 @@ class Review:
         self.approvals: dict[str, bool] = {}
         self.changes: dict[str, bool] = {}
         self.file_verdicts: dict[tuple[str, str], str] = {}
+        self.file_digests: dict[tuple[str, str], str | None] = {}
+        self.from_files: dict[str, bool] = {}
         self.bad = 0
         try:
             text = self.path.read_text()
@@ -111,9 +123,11 @@ class Review:
                 elif rec.get("changes_requested"):
                     verdict = "changes requested"
                 self.file_verdicts[title, str(path)] = verdict
+                self.file_digests[title, str(path)] = rec.get("diff")
                 return True
             self.approvals[title] = bool(rec.get("approved"))
             self.changes[title] = bool(rec.get("changes_requested"))
+            self.from_files[title] = bool(rec.get("from_files"))
             return True
         if not isinstance(rec.get("id"), str):
             return False
@@ -152,11 +166,18 @@ class Review:
         approved: bool,
         changes: bool = False,
         path: str | None = None,
+        digest: str | None = None,
+        from_files: bool = False,
     ) -> None:
-        """A commit's verdict, or with path one of its files'."""
+        """A commit's verdict, or with path one of its files', given to the
+        file's diff of that digest."""
         rec = {"type": "approval", **key_fields(title)}
         if path:
             rec["path"] = path
+            if digest:
+                rec["diff"] = digest
+        elif from_files:
+            rec["from_files"] = True
         self.append(
             rec
             | {
@@ -166,8 +187,24 @@ class Review:
             }
         )
 
-    def file_verdict(self, title: str, path: str) -> str:
+    def file_verdict(
+        self, title: str, path: str, digest: str | None = None
+    ) -> str:
+        """The file's verdict, neutral once its diff is not the digest the
+        verdict was given to."""
+        if self.lapsed(title, path, digest):
+            return ""
         return self.file_verdicts.get((title, path), "")
+
+    def lapsed(self, title: str, path: str, digest: str | None) -> bool:
+        """Whether the file had a verdict for a diff other than digest."""
+        was = self.file_digests.get((title, path))
+        return bool(
+            self.file_verdicts.get((title, path))
+            and was
+            and digest
+            and was != digest
+        )
 
     def verdict(self, title: str) -> str:
         """ "approved", "changes requested", or "" for neutral."""
