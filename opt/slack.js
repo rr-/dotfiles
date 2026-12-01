@@ -2,7 +2,7 @@
 // @name         Slack declutter
 // @version      2024-08-09
 // @description  Improve appearance of Slack
-// @author       rr-
+// @author       dash
 // @match        https://app.slack.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=slack.com
 // @grant        GM_addStyle

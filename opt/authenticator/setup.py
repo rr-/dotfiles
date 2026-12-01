@@ -1,7 +1,7 @@
 from setuptools import find_packages, setup
 
 setup(
-    author="rr-",
+    author="dash",
     author_email="dash@bad.pink",
     name="authenticator",
     long_description="CLI 2FA authenticator",

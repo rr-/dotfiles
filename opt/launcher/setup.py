@@ -1,8 +1,8 @@
 from setuptools import find_packages, setup
 
 setup(
-    author="rr-",
-    author_email="rr-@sakuya.pl",
+    author="dash",
+    author_email="dash@bad.pink",
     name="launcher",
     long_description="xdg-open replacement",
     packages=find_packages(),
