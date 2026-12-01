@@ -45,7 +45,9 @@ review (git review)
                    file has one, the commit takes theirs
   M-r              request changes, the same way (Alt+r)
   M-A M-R          approve the commit or request changes on it, from
-                   any of its pages (Alt+Shift+a and r)
+                   any of its pages (Alt+Shift+a and r); approving it
+                   approves each file, and a file that changes later
+                   alone goes back to neutral
   ]n [n            next / previous open thread
   ]u [u            next / previous file not approved yet
   zu               hide / show resolved threads

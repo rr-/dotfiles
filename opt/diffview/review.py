@@ -60,6 +60,16 @@ files does; a verdict given to the commit itself stays.
 `diff` is a hash of the lines the file's diff adds and deletes, as it was
 given the verdict. Once the file changes otherwise, its verdict lapses
 back to neutral, to be given again. One without `diff` never lapses.
+
+A commit approved as a whole approves each of its files, keeping the
+same hash of each in `diffs`, and replaces the verdicts its files had.
+Once one file changes, only that file goes back to neutral; the commit
+is approved again as soon as that file is. A file the view leaves out,
+by a path limit, does not count. One without `diffs` approves no file.
+
+    {"type": "approval", "commit_title": "Add font cells",
+     "approved": true, "changes_requested": false,
+     "diffs": {"src/font.c": "3f1c0d9a2b7e"}}
 """
 
 import json
@@ -93,6 +103,7 @@ class Review:
         self.file_verdicts: dict[tuple[str, str], str] = {}
         self.file_digests: dict[tuple[str, str], str | None] = {}
         self.from_files: dict[str, bool] = {}
+        self.commit_digests: dict[str, dict | None] = {}
         self.bad = 0
         try:
             text = self.path.read_text()
@@ -128,6 +139,14 @@ class Review:
             self.approvals[title] = bool(rec.get("approved"))
             self.changes[title] = bool(rec.get("changes_requested"))
             self.from_files[title] = bool(rec.get("from_files"))
+            diffs = rec.get("diffs")
+            if not isinstance(diffs, dict) or not rec.get("approved"):
+                diffs = None
+            self.commit_digests[title] = diffs
+            if diffs:
+                for key in [k for k in self.file_verdicts if k[0] == title]:
+                    del self.file_verdicts[key]
+                    del self.file_digests[key]
             return True
         if not isinstance(rec.get("id"), str):
             return False
@@ -168,16 +187,20 @@ class Review:
         path: str | None = None,
         digest: str | None = None,
         from_files: bool = False,
+        digests: dict[str, str] | None = None,
     ) -> None:
         """A commit's verdict, or with path one of its files', given to the
-        file's diff of that digest."""
+        file's diff of that digest; a commit's to its files' digests."""
         rec = {"type": "approval", **key_fields(title)}
         if path:
             rec["path"] = path
             if digest:
                 rec["diff"] = digest
-        elif from_files:
-            rec["from_files"] = True
+        else:
+            if from_files:
+                rec["from_files"] = True
+            if digests and approved:
+                rec["diffs"] = digests
         self.append(
             rec
             | {
@@ -205,6 +228,12 @@ class Review:
             and digest
             and was != digest
         )
+
+    def covered(self, title: str, path: str, digest: str | None) -> bool:
+        """Whether approving the commit as a whole approved this file at
+        this digest."""
+        was = self.commit_digests.get(title)
+        return bool(was and digest and was.get(path) == digest)
 
     def verdict(self, title: str) -> str:
         """ "approved", "changes requested", or "" for neutral."""

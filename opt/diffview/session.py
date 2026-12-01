@@ -133,10 +133,29 @@ class Session:
 
     # verdicts
 
+    def digests(self, ci: int) -> dict[str, str] | None:
+        """The digest of each file of the unit, or None while one is
+        still loading."""
+        out = {}
+        for f in self.files:
+            if f.commit == ci:
+                if f.digest is None:
+                    return None
+                out[f.path] = f.digest
+        return out
+
     def verdict(self, ci: int | None) -> str:
+        """The unit's verdict; one approved as a whole holds while every
+        file still is."""
         if ci is None or not self.has_key(ci):
             return ""
-        return self.store.verdict(self.unit_key(ci))
+        key = self.unit_key(ci)
+        verdict = self.store.verdict(key)
+        if verdict == "approved" and self.store.commit_digests.get(key):
+            files = [fi for fi, f in enumerate(self.files) if f.commit == ci]
+            if any(self.file_verdict(fi) != "approved" for fi in files):
+                return ""
+        return verdict
 
     def toggle_verdict(
         self, ci: int, verdict: str, from_files: bool = False
@@ -150,6 +169,7 @@ class Session:
             now == "approved",
             now == "changes requested",
             from_files=from_files and bool(now),
+            digests=None if from_files else self.digests(ci),
         )
         return now
 
@@ -164,16 +184,29 @@ class Session:
         if not self.has_key(ci):
             return ""
         f = self.files[fi]
-        return self.store.file_verdict(self.unit_key(ci), f.path, f.digest)
+        key = self.unit_key(ci)
+        if (key, f.path) in self.store.file_verdicts:
+            return self.store.file_verdict(key, f.path, f.digest)
+        if self.store.covered(key, f.path, f.digest):
+            return "approved"
+        return ""
 
     def lapsed(self) -> list[int]:
-        """The files whose verdict lapsed: their diff changed since."""
-        return [
-            fi
-            for fi, f in enumerate(self.files)
-            if self.has_key(f.commit)
-            and self.store.lapsed(self.unit_key(f.commit), f.path, f.digest)
-        ]
+        """The files whose verdict lapsed: their diff changed since, also
+        under a commit approved as a whole."""
+        out = []
+        for fi, f in enumerate(self.files):
+            if not self.has_key(f.commit):
+                continue
+            key = self.unit_key(f.commit)
+            if (key, f.path) in self.store.file_verdicts:
+                if self.store.lapsed(key, f.path, f.digest):
+                    out.append(fi)
+            elif (was := self.store.commit_digests.get(key)) and (
+                f.digest and was.get(f.path) != f.digest
+            ):
+                out.append(fi)
+        return out
 
     def toggle_file_verdict(self, fi: int, verdict: str) -> str:
         """As toggle_verdict, for one file of a unit."""

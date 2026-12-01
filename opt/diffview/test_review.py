@@ -645,15 +645,13 @@ class AppTests(RepoTest):
             self.store.file_verdict(title, "a.txt"), "changes requested"
         )
         self.assertEqual(self.store.verdict(title), "changes requested")
-        self.keys(app, "<", "M-a")
+        self.keys(app, "<", "M-a")  # the whole commit: each file too
         self.assertEqual(self.store.verdict(title), "approved")
-        self.assertEqual(
-            self.store.file_verdict(title, "a.txt"), "changes requested"
-        )
+        self.assertEqual(app.file_verdict(0), "approved")
         self.assertEqual(app.here_verdict(), "approved")
         self.keys(app, ".", "M-r")
-        self.assertEqual(self.store.file_verdict(title, "a.txt"), "")
-        self.assertEqual(self.store.verdict(title), "approved")
+        self.assertEqual(app.file_verdict(0), "changes requested")
+        self.assertEqual(app.verdict(0), "changes requested")  # its only
 
     def test_the_files_give_their_commit_its_verdict(self) -> None:
         self.add_tree()
@@ -853,6 +851,33 @@ class AppTests(RepoTest):
         self.assertIn("changed since their verdict", app.message[0])
         self.keys(app, ".", "M-a")
         self.assertEqual(self.app().file_verdict(0), "approved")
+
+    def test_a_commit_approved_whole_approves_each_file(self) -> None:
+        self.add_commits("b.txt")
+        self.write("c.txt", ["c"])
+        git(self.repo, "add", "c.txt")
+        git(self.repo, "commit", "-q", "--amend", "--no-edit")
+        app = self.app()
+        ci = next(
+            ci for ci, c in enumerate(app.commits) if c.subject == "Add b.txt"
+        )
+        files = [fi for fi, f in enumerate(app.files) if f.commit == ci]
+        app.session.toggle_verdict(ci, "approved")
+        app = self.app()
+        self.assertEqual(app.verdict(ci), "approved")
+        self.assertEqual(
+            [app.file_verdict(fi) for fi in files], ["approved", "approved"]
+        )
+        self.write("c.txt", ["c", "more"])
+        git(self.repo, "commit", "-q", "--amend", "-a", "--no-edit")
+        app = self.app()
+        by_path = {app.files[fi].path: fi for fi in files}
+        self.assertEqual(app.verdict(ci), "")  # c.txt changed
+        self.assertEqual(app.file_verdict(by_path["b.txt"]), "approved")
+        self.assertEqual(app.file_verdict(by_path["c.txt"]), "")
+        self.assertEqual(app.session.lapsed(), [by_path["c.txt"]])
+        app.session.toggle_file_verdict(by_path["c.txt"], "approved")
+        self.assertEqual(self.app().verdict(ci), "approved")
 
     def test_approved_commits_fold_once_left(self) -> None:
         self.add_commits("b.txt", "c.txt")
