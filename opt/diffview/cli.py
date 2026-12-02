@@ -3,6 +3,7 @@
 import functools
 import subprocess
 import sys
+from collections.abc import Callable
 
 from . import review
 from .app import App
@@ -13,11 +14,12 @@ from .gitio import (
     log_args,
     range_base,
     range_branch,
+    range_log,
     review_range,
     run_git,
     titles_in,
 )
-from .model import ANSI_RE, FileDiff, as_one_unit, parse_diff
+from .model import ANSI_RE, Commit, FileDiff, as_one_unit, parse_diff
 from .review import REVIEW_FILE, Review
 from .session import Session
 from .sources import TreeSource
@@ -141,13 +143,13 @@ def review_main(argv: list[str]) -> None:
         if show_list:
             print(branch_list(rng, show_all))
             return
-        store, label, unit = branch_review(rng)
+        store, unit = branch_review(rng)
         args = branch_diff_args(rng)
         text = run_git("diff", args)
         if not sys.stdout.isatty():
             sys.stdout.write(text)
             return
-        app = App(args, text, store, "diff", unit=(label, unit))
+        app = App(args, text, store, "diff", unit=unit)
         if not app.files:
             print(f"no changes in {rng}")
             return
@@ -217,18 +219,26 @@ def review_list(rng: str, show_all: bool) -> str:
     return format_list(Session(store, files, commits), head, show_all)
 
 
-def branch_review(rng: str) -> tuple[Review, str, str]:
-    """The store for a whole-branch review, its label and its unit."""
+def branch_review(rng: str) -> tuple[Review, Callable]:
+    """The store for a whole-branch review, and what makes a diff of the
+    branch its one unit, with the branch's commits on its page."""
     branch = range_branch(rng)
     store = Review(git_common_dir() / REVIEW_FILE, branch)
-    return store, f"branch {branch}, {rng}", f"branch {branch}"
+    label = f"branch {branch}, {rng}"
+
+    def unit(files: list[FileDiff]) -> tuple[list[FileDiff], list[Commit]]:
+        log = range_log(rng)
+        n = len(log)
+        about = [f"{n} commit{'' if n == 1 else 's'}, oldest first:", *log]
+        return as_one_unit(files, label, f"branch {branch}", about)
+
+    return store, unit
 
 
 def branch_list(rng: str, show_all: bool) -> str:
-    store, label, unit = branch_review(rng)
-    files, _ = parse_diff(run_git("diff", branch_diff_args(rng)))
-    files, units = as_one_unit(files, label, unit)
-    head = f"review of {label}, in {store.path}"
+    store, unit = branch_review(rng)
+    files, units = unit(parse_diff(run_git("diff", branch_diff_args(rng)))[0])
+    head = f"review of {units[0].lines[0]}, in {store.path}"
     return format_list(Session(store, files, units), head, show_all)
 
 

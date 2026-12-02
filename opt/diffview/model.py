@@ -345,9 +345,11 @@ def parse_diff(text: str) -> tuple[list[FileDiff], list[Commit]]:
 
 
 def as_one_unit(
-    files: list[FileDiff], label: str, unit: str
+    files: list[FileDiff], label: str, unit: str, about: list[str] = ()
 ) -> tuple[list[FileDiff], list[Commit]]:
-    """A bare diff's files, all of them one unit of a review."""
+    """A bare diff's files, all of them one unit of a review. Its page
+    shows the label, and below it the lines about it."""
     for f in files:
         f.commit = 0
-    return files, [Commit([label], unit=unit)]
+    lines = [label, *(["", *about] if about else [])]
+    return files, [Commit(lines, unit=unit)]

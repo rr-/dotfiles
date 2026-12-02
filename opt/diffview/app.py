@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .draw import FINDER_ROWS, Draw
@@ -16,7 +17,6 @@ from .model import (
     Commit,
     FileDiff,
     Hunk,
-    as_one_unit,
     parse_diff,
     wrap,
 )
@@ -42,11 +42,12 @@ class App(Draw, Notes):
         review: Review | None = None,
         git_cmd: str = "diff",
         source: TreeSource | None = None,
-        unit: tuple[str, str] | None = None,
+        unit: Callable[[list[FileDiff]], tuple[list[FileDiff], list[Commit]]]
+        | None = None,
     ) -> None:
         self.git_args = git_args
-        # (label, unit): the whole diff is one unit of the review, as for
-        # git review branch, not a commit per commit.
+        # Makes the whole diff one unit of the review, as for git review
+        # branch, not a commit per commit; run again on each reload.
         self.unit = unit
         self.git_cmd = git_cmd
         self.review = review
@@ -96,7 +97,7 @@ class App(Draw, Notes):
     def load(self, text: str) -> None:
         files, commits = parse_diff(text)
         if self.unit is not None:
-            files, commits = as_one_unit(files, *self.unit)
+            files, commits = self.unit(files)
         self.load_units(files, commits)
 
     def load_units(self, files: list[FileDiff], commits: list[Commit]) -> None:

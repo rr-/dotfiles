@@ -146,6 +146,17 @@ def log_args(rng: str) -> list[str]:
     ]
 
 
+def range_log(rng: str) -> list[str]:
+    """The commits of a range, oldest first, as "<sha> <title>"."""
+    base, dots, tip = rng.partition("..")
+    if dots:
+        rng = f"{base}..{tip.lstrip('.')}"
+    text = run_git(
+        "log", ["--reverse", "--no-merges", "--format=%h %s", rng, "--"]
+    )
+    return text.splitlines()
+
+
 def branch_diff_args(rng: str) -> list[str]:
     """git diff arguments for everything a range's branch changes at once.
 

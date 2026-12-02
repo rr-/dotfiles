@@ -447,12 +447,10 @@ class BranchTests(RepoTest):
         git(self.repo, "commit", "-qm", "Add b")
 
     def app(self) -> App:
-        store, label, unit = branch_review("main..topic")
+        store, unit = branch_review("main..topic")
         self.store = store
         args = branch_diff_args("main..topic")
-        app = App(
-            args, run_git("diff", args), store, "diff", unit=(label, unit)
-        )
+        app = App(args, run_git("diff", args), store, "diff", unit=unit)
         app.term = FakeTerm()
         app.draw()
         return app
@@ -462,6 +460,21 @@ class BranchTests(RepoTest):
         self.assertEqual(sorted(f.path for f in app.files), ["a.txt", "b.txt"])
         self.assertEqual([c.key for c in app.commits], ["unit:branch topic"])
         self.assertTrue(all(f.commit == 0 for f in app.files))
+
+    def test_its_page_lists_the_commits_and_keeps_up(self) -> None:
+        app = self.app()
+        page = [app.row_text(r) for r in app.message_rows(0)]
+        self.assertEqual(page[2], "2 commits, oldest first:")
+        self.assertEqual(
+            [line.split(" ", 1)[1] for line in page[3:5]],
+            ["Add two lines", "Add b"],
+        )
+        self.write("b.txt", ["bee", "buzz"])
+        git(self.repo, "commit", "-qam", "Grow b")
+        app.reload()
+        page = [app.row_text(r) for r in app.message_rows(0)]
+        self.assertEqual(page[2], "3 commits, oldest first:")
+        self.assertTrue(page[5].endswith(" Grow b"))
 
     def test_the_base_moving_on_does_not_show(self) -> None:
         git(self.repo, "switch", "-q", "main")
@@ -499,8 +512,8 @@ class BranchTests(RepoTest):
         app = self.app()
         app.session.toggle_verdict(0, "approved")
         git(self.repo, "switch", "-qc", "other")
-        store, label, unit = branch_review("main..other")
-        self.assertEqual(store.verdict(f"unit:{unit}"), "")
+        store, unit = branch_review("main..other")
+        self.assertEqual(store.verdict("unit:branch other"), "")
 
     keys = TreeTests.keys
     goto_line_text = TreeTests.goto_line_text
