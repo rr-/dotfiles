@@ -11,7 +11,15 @@ from .draw import FINDER_ROWS, Draw
 from .finder import rank
 from .gitio import GitError, git_root, initial_context, run_git
 from .highlight import Highlight, highlight_file
-from .model import TRAILER_RE, Commit, FileDiff, Hunk, parse_diff, wrap
+from .model import (
+    TRAILER_RE,
+    Commit,
+    FileDiff,
+    Hunk,
+    as_one_unit,
+    parse_diff,
+    wrap,
+)
 from .notes import NOTE_PROMPTS, Notes
 from .prompt import edit_line
 from .review import Review
@@ -34,8 +42,12 @@ class App(Draw, Notes):
         review: Review | None = None,
         git_cmd: str = "diff",
         source: TreeSource | None = None,
+        unit: tuple[str, str] | None = None,
     ) -> None:
         self.git_args = git_args
+        # (label, unit): the whole diff is one unit of the review, as for
+        # git review branch, not a commit per commit.
+        self.unit = unit
         self.git_cmd = git_cmd
         self.review = review
         self.hide_resolved = False
@@ -82,7 +94,10 @@ class App(Draw, Notes):
     # model
 
     def load(self, text: str) -> None:
-        self.load_units(*parse_diff(text))
+        files, commits = parse_diff(text)
+        if self.unit is not None:
+            files, commits = as_one_unit(files, *self.unit)
+        self.load_units(files, commits)
 
     def load_units(self, files: list[FileDiff], commits: list[Commit]) -> None:
         self.commits = commits

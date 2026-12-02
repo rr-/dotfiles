@@ -8,6 +8,7 @@ from . import review
 from .app import App
 from .gitio import (
     GitError,
+    branch_diff_args,
     git_common_dir,
     log_args,
     range_base,
@@ -16,7 +17,7 @@ from .gitio import (
     run_git,
     titles_in,
 )
-from .model import ANSI_RE, FileDiff, parse_diff
+from .model import ANSI_RE, FileDiff, as_one_unit, parse_diff
 from .review import REVIEW_FILE, Review
 from .session import Session
 from .sources import TreeSource
@@ -66,6 +67,10 @@ usage: git review [<range>]          review commits in the viewer
        git review list [<range>] [--all]
                                      print where the review stands
        git review prune [<range>]    drop what already landed
+       git review branch [--list] [<range>]
+                                     review everything the branch
+                                     changes as one diff, or with
+                                     --list print where that stands
        git review tree [--list] <rev> [<path>...]
                                      review the files of a tree as they
                                      are, or with --list print where
@@ -81,6 +86,12 @@ tree shows every file of <rev>, limited to the paths given, whole. Its
 comments belong to the paths, not the revision: review the tree at a
 later rev and they find their lines again. Files come in as they are
 read, the open one first.
+
+branch shows the range as one diff from where the branch left its
+base, every commit of it at once. Its comments and approvals belong to
+the branch, not a commit, and find their lines again after a rebase or
+more commits; an approved file goes back to neutral once its diff
+changes.
 
 prune drops the threads and approvals of commits whose title is in the
 range's base but on no commit of the range. git review does it too, each
@@ -116,6 +127,29 @@ def review_main(argv: list[str]) -> None:
         app = App(None, "", store, source=TreeSource(rest[0], rest[1:]))
         if not app.files:
             print(f"no files in {' '.join(rest)}")
+            return
+        app.run()
+        return
+    if argv[:1] == ["branch"]:
+        args = argv[1:]
+        show_list = "--list" in args
+        show_all = "--all" in args
+        rest = [a for a in args if a not in ("--list", "--all")]
+        if len(rest) > 1 or any(a.startswith("-") for a in rest):
+            raise SystemExit(REVIEW_USAGE)
+        rng = review_range(rest[0] if rest else None)
+        if show_list:
+            print(branch_list(rng, show_all))
+            return
+        store, label, unit = branch_review(rng)
+        args = branch_diff_args(rng)
+        text = run_git("diff", args)
+        if not sys.stdout.isatty():
+            sys.stdout.write(text)
+            return
+        app = App(args, text, store, "diff", unit=(label, unit))
+        if not app.files:
+            print(f"no changes in {rng}")
             return
         app.run()
         return
@@ -181,6 +215,21 @@ def review_list(rng: str, show_all: bool) -> str:
     files, commits = parse_diff(run_git("log", log_args(rng)))
     head = f"review of {rng}, branch {store.branch}, in {store.path}"
     return format_list(Session(store, files, commits), head, show_all)
+
+
+def branch_review(rng: str) -> tuple[Review, str, str]:
+    """The store for a whole-branch review, its label and its unit."""
+    branch = range_branch(rng)
+    store = Review(git_common_dir() / REVIEW_FILE, branch)
+    return store, f"branch {branch}, {rng}", f"branch {branch}"
+
+
+def branch_list(rng: str, show_all: bool) -> str:
+    store, label, unit = branch_review(rng)
+    files, _ = parse_diff(run_git("diff", branch_diff_args(rng)))
+    files, units = as_one_unit(files, label, unit)
+    head = f"review of {label}, in {store.path}"
+    return format_list(Session(store, files, units), head, show_all)
 
 
 def tree_list(rev: str, paths: list[str], show_all: bool) -> str:

@@ -21,6 +21,10 @@ A review of a tree (git review tree) has no commits: its records name
 paths alone, whatever revision the tree was reviewed at. They carry no
 `branch`.
 
+A review of a whole branch as one diff (git review branch) has no
+commits either: its records name `"unit": "branch <name>"`, and its
+threads carry that `branch` too.
+
 A thread's root names the `branch` it was written on review of, and shows
 only when that branch is reviewed, though another branch may have a
 commit of the same title. One without a `branch` shows on every branch.

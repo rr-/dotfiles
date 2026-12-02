@@ -12,8 +12,9 @@ import unittest
 from pathlib import Path
 
 from diffview.app import App
+from diffview.cli import branch_list, branch_review
 from diffview.finder import rank
-from diffview.gitio import log_args, run_git
+from diffview.gitio import branch_diff_args, log_args, run_git
 from diffview.model import ANSI_RE, parse_diff
 from diffview.prompt import edit_line
 from diffview.review import Review, make_anchor, place
@@ -436,6 +437,73 @@ class TreeTests(RepoTest):
         out = tree_list("HEAD", ["src"], False)
         self.assertIn("tree HEAD src  [1 open]", out)
         self.assertIn("src/two.py, the whole file", out)
+
+
+class BranchTests(RepoTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("b.txt", ["bee"])
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Add b")
+
+    def app(self) -> App:
+        store, label, unit = branch_review("main..topic")
+        self.store = store
+        args = branch_diff_args("main..topic")
+        app = App(
+            args, run_git("diff", args), store, "diff", unit=(label, unit)
+        )
+        app.term = FakeTerm()
+        app.draw()
+        return app
+
+    def test_every_commit_is_one_unit(self) -> None:
+        app = self.app()
+        self.assertEqual(sorted(f.path for f in app.files), ["a.txt", "b.txt"])
+        self.assertEqual([c.key for c in app.commits], ["unit:branch topic"])
+        self.assertTrue(all(f.commit == 0 for f in app.files))
+
+    def test_the_base_moving_on_does_not_show(self) -> None:
+        git(self.repo, "switch", "-q", "main")
+        self.write("c.txt", ["sea"])
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "Add c on main")
+        git(self.repo, "switch", "-q", "topic")
+        self.assertNotIn("c.txt", [f.path for f in self.app().files])
+
+    def test_comments_and_verdicts_belong_to_the_branch(self) -> None:
+        app = self.app()
+        self.goto_line_text(app, "new one")
+        self.keys(app, "c", *"hm", "enter")
+        (root,) = self.store.threads()
+        self.assertEqual(
+            (root["unit"], root["branch"], root.get("commit_title")),
+            ("branch topic", "topic", None),
+        )
+        fi = next(i for i, f in enumerate(app.files) if f.path == "b.txt")
+        app.session.toggle_file_verdict(fi, "approved")
+        self.write(
+            "a.txt", ["top"] + BODY[:10] + ["new one", "new two"] + BODY[10:]
+        )
+        git(self.repo, "commit", "-qam", "Add top")
+        app = self.app()
+        where = app.session.placed[root["id"]]
+        self.assertEqual(where[0], "line")
+        fi = next(i for i, f in enumerate(app.files) if f.path == "b.txt")
+        self.assertEqual(app.session.file_verdict(fi), "approved")
+        out = branch_list("main..topic", False)
+        self.assertIn("branch topic, main..topic  [1 open]", out)
+        self.assertIn("b.txt  [approved]", out)
+
+    def test_another_branch_does_not_see_them(self) -> None:
+        app = self.app()
+        app.session.toggle_verdict(0, "approved")
+        git(self.repo, "switch", "-qc", "other")
+        store, label, unit = branch_review("main..other")
+        self.assertEqual(store.verdict(f"unit:{unit}"), "")
+
+    keys = TreeTests.keys
+    goto_line_text = TreeTests.goto_line_text
 
 
 class PruneTests(RepoTest):

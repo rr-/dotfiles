@@ -342,3 +342,12 @@ def parse_diff(text: str) -> tuple[list[FileDiff], list[Commit]]:
             f.meta.append("no content changes")
     add_commits(preamble)
     return files, commits
+
+
+def as_one_unit(
+    files: list[FileDiff], label: str, unit: str
+) -> tuple[list[FileDiff], list[Commit]]:
+    """A bare diff's files, all of them one unit of a review."""
+    for f in files:
+        f.commit = 0
+    return files, [Commit([label], unit=unit)]

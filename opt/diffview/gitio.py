@@ -144,3 +144,15 @@ def log_args(rng: str) -> list[str]:
         rng,
         "--",
     ]
+
+
+def branch_diff_args(rng: str) -> list[str]:
+    """git diff arguments for everything a range's branch changes at once.
+
+    base..tip goes in as base...tip, the diff from where the branch left
+    its base, so what the base did since does not show.
+    """
+    base, dots, tip = rng.partition("..")
+    if dots and not tip.startswith("."):
+        rng = f"{base}...{tip}"
+    return [rng, "--"]
