@@ -86,7 +86,7 @@ track_show [id]                 a ticket's row, children and notes — read it b
                                 no id: the project's own notes
 track_next                      the wip leaves and the one todo that may start
 track_set id status             done wip todo hold none; hold and none need a reason
-track_note text [id] [kind]     kind: note, handoff, decision, open; no id: a note on the project
+track_note text [id] [kind]     kind: note, handoff, decision, open, status; no id: a note on the project
 track_add id size item [parent] found work or a proposal (see Rules)
 track_split id pieces           the work at hand into [{id, size, item}]
 track_update id changes         {item, size (shrinks only, but for a proposal), id, parent ("-" top level), extra column}
