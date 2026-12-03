@@ -1,0 +1,14 @@
+[user]
+    name = Laura Kurczewska
+    email = laura.kurczewska@es.wpp.com
+
+# No WPP signing key yet; drop this once one exists and set user.signingkey.
+[commit]
+    gpgsign = false
+
+# gh's credential helper picks the token of the account named here, so
+# pushes from ~/work/wpp/ go out as the WPP account even while rr- is the
+# active gh account. Needs: gh auth login (as this user), then gh auth switch
+# back to rr-.
+[credential "https://github.com"]
+    username = laura-kurczewska-wppes

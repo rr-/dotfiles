@@ -28,3 +28,8 @@ fw:
     windows:
     - window_name: main
       cwd: ~/work/priv/trcustoms/
+
+  - name: wpp
+    windows:
+    - window_name: main
+      cwd: ~/

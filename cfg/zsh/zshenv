@@ -135,6 +135,9 @@ claude-nh() {
     export CLAUDE_CONFIG_DIR=~/.claude-nh
     claude ${@}
 }
+claude-wpp() {
+    CLAUDE_CONFIG_DIR=~/.claude-wpp claude ${@}
+}
 claude-personal() {
     export CLAUDE_CONFIG_DIR=~/.claude
     claude ${@}

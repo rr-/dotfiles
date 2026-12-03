@@ -102,6 +102,8 @@
     path = ~/.config/git/config-priv
 [includeIf "gitdir:~/work/nordhealth/"]
     path = ~/.config/git/config-nordhealth
+[includeIf "gitdir:~/work/wpp/"]
+    path = ~/.config/git/config-wpp
 [includeIf "gitdir:~/work/invoices/"]
     path = ~/.config/git/config-priv
 [credential "https://github.com"]

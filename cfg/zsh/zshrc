@@ -295,6 +295,26 @@ if [[ -d $PYENV_ROOT/bin ]]; then
     eval "$(pyenv init -)"
 fi
 
+# gh as the WPP account inside ~/work/wpp/, as rr- everywhere else. git
+# already pushes as WPP there (cfg/git/config/config-wpp); this covers gh
+# itself - gh pr create, --assignee @me and so on. Only a GH_TOKEN this hook
+# set gets unset again, so one exported by hand survives.
+__wpp_gh_user=laura-kurczewska-wppes
+__wpp_gh() {
+    if [[ $PWD/ == $HOME/work/wpp/* ]]; then
+        [[ -n $GH_TOKEN ]] && return
+        local token
+        token=$(gh auth token -u $__wpp_gh_user 2>/dev/null) || return
+        export GH_TOKEN=$token
+        __wpp_gh_set=1
+    elif [[ -n $__wpp_gh_set ]]; then
+        unset GH_TOKEN __wpp_gh_set
+    fi
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd __wpp_gh
+__wpp_gh
+
 # paint the prompt and friends now that everything they need is defined
 __apply_theme
 
