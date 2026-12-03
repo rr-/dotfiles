@@ -64,15 +64,15 @@ size; none and proposed are left out.
   - `track_add` under a running group adds found work, todo and marked
     found, within 10% of the group's planned weight; beyond that, or as a
     new group, it is proposed (💡).
-  - Proposals are yours to reshape or drop freely until the user promotes
+  - Proposals are yours to reshape or delete freely until the user promotes
     them (`p` in the live view). When only proposals are left, stop and say
     so.
 - **Replan:** when something significant means the plan no longer fits (a
   finding, a failed approach, a new requirement), `track_replan` adds and
   reshapes beyond those shares. Found work and proposals cover everything
   else. Use it only when the plan as it stands is wrong. See below.
-- **Removal:** never drop or delete anything but your own proposals, and
-  never add or remove projects, unless the user asked.
+- **Deletion:** never delete anything but your own proposals, and never
+  add or delete projects, unless the user asked.
 
 ## Tools
 
@@ -91,9 +91,7 @@ track_add id size item [parent] found work or a proposal (see Rules)
 track_split id pieces           the work at hand into [{id, size, item}]
 track_update id changes         {item, size (shrinks only, but for a proposal), id, parent ("-" top level), extra column}
 track_move id where [other]     top, bottom, before other, after other — among siblings
-track_drop id                   a leaf and its notes — your own proposals, or when the user asked
 track_new name [repos]          a project — only when the user asked
-track_remove name               a whole project — only when the user asked
 ```
 
 These ask the user to approve the exact change list (MCP elicitation) before
@@ -101,7 +99,10 @@ they change anything; a decline, or a client that cannot ask, changes
 nothing:
 
 ```
-track_delete ids                tickets with their notes, a group with all its leaves — when the user asked
+track_delete ids                tickets with their notes, a group with all its leaves — your own
+                                proposals, or when the user asked; when everything it takes is
+                                proposed (groups included) it goes at once, without asking
+track_delete_project name       a whole project with its notes — only when the user asked
 track_bulk edits                {id: {column: value}} for many tickets in one commit, status and bigger sizes
                                 included — when the user asked for a sweeping edit
 track_replan reason [add] [edits]
@@ -119,8 +120,9 @@ project for review. Never set that variable yourself; a hook blocks it.
 `track` on the command line only reads: `track --here` (what the
 SessionStart hook prints), `track <project> --plain`, `track --json`. The
 live view (`track` in a terminal) is the user's: `e`/`E` edit notes and the
-plan in their editor, `p` promotes proposals, `d` then `y` deletes, `a`
-clears an unattended replan's review flag.
+plan in their editor, `p` promotes proposals, `d` then `y` deletes a
+ticket (or, on the project list, a whole project), `a` clears an unattended
+replan's review flag.
 
 Direct writes to `~/work/priv/plans` (Edit, Write, `sed -i`, `>`, git writes
 there) are blocked by a hook. Reading with Read, cat, grep, `git log` or
