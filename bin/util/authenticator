@@ -28,6 +28,12 @@ DATA_FILE = Path(xdg.XDG_CONFIG_HOME) / "authenticator.yml"
 THROBBER_CHARS = "  ▏▎▍▌▋▊▉█"
 
 
+class LenientTOTP(TOTP):
+    # pyotp rejects secrets under 112 bits, but the secret is the issuer's
+    # choice, not ours: GitHub hands out 80-bit ones.
+    min_secret_length_bits = 0
+
+
 @dataclass
 class ClientData:
     client_id: str
@@ -54,7 +60,7 @@ class ClientData:
             raise ValueError("interval must be a positive integer")
 
     def generate(self) -> tuple[str, float]:
-        totp = TOTP(
+        totp = LenientTOTP(
             self.shared_secret.replace(" ", ""),
             digits=self.digits,
             interval=self.interval,
