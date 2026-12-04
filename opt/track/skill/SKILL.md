@@ -43,20 +43,21 @@ The ticket table is the only source of status. Its columns, by header name:
 | `parent` | the group it belongs to; empty for a top-level ticket |
 | `item` | what it is, for humans; at most 100 characters, details go in a note |
 | `size` | S, S–M, M, M–L, L, L–XL, XL — weights the progress bar |
-| `status` | a word: `done` 🟢 · `wip` 🟡 · `todo` 🔴 · `hold` ⏸ · `none` ➖ out of scope · `proposed` 💡 |
+| `status` | a word: `done` 🟢 · `landing` 🔵 merging · `review` 💋 waits for the user · `wip` 🟡 · `todo` 🔴 · `hold` ⏸ · `none` ➖ out of scope · `proposed` 💡 |
 | `origin` | `found` (added as found work) or `replan`; set once, never changed |
 
 Extra columns (e.g. `decomp`) are allowed and kept. Plans are two levels:
 groups hold leaves only. A group's status comes from its leaves, and its item
 says what done means. Siblings keep their place in the table; `track_move`
 reorders them and a new ticket goes after its last sibling. The bar is
-completed leaf weight: done counts 1, wip, todo and hold count 0, weighted by
+completed leaf weight: done counts 1, landing, review, wip, todo and hold count 0, weighted by
 size; none and proposed are left out.
 
 ## Rules
 
 - **Order:** work starts top to bottom. `track_next` names the one todo that
-  may start; at most 3 leaves are wip at once. A blocked todo is set to hold
+  may start; at most 3 leaves are wip at once (review and landing do not
+  count). A blocked todo is set to hold
   with its reason, never walked past. Finished work is set done in any order.
 - **Growth:** the plan grows only by the user's say.
   - `track_split` breaks up the work at hand (a wip leaf or the next todo)
@@ -81,11 +82,11 @@ All take an optional `project`; without it they use the project whose
 
 ```
 track_projects                  every project, one bar each
-track_list [active]             the ticket tree (🗒 = has notes); active: only wip leaves + last note line
+track_list [active]             the ticket tree (🗒 = has notes); active: only wip/review/landing leaves + last note line
 track_show [id]                 a ticket's row, children and notes — read it before working on a ticket;
                                 no id: the project's own notes
-track_next                      the wip leaves and the one todo that may start
-track_set id status             done wip todo hold none; hold and none need a reason
+track_next                      the wip/review/landing leaves and the one todo that may start
+track_set id status             done landing review wip todo hold none; hold and none need a reason
 track_note text [id] [kind]     kind: note, handoff, decision, open, status; no id: a note on the project
 track_add id size item [parent] found work or a proposal (see Rules)
 track_split id pieces           the work at hand into [{id, size, item}]
@@ -145,8 +146,10 @@ user what to change.
   - `note`: anything else worth keeping.
   Notes about the project as a whole go to `track_note` without an id.
 - **Status:** `track_set id wip` when work on it starts (headers drafted,
-  agent sent), `done` when its last PR is merged, `hold` with the reason when
-  it is blocked or the user defers it.
+  agent sent); `review` the moment it is ready for the user's review (back to
+  `wip` when the review asks for changes); `landing` once approved and its PR
+  is merging or queued to merge; `done` when its last PR is merged; `hold`
+  with the reason when it is blocked or the user defers it.
 - **Subagents:** a brief may point the agent at `notes/<id>.md` (read-only
   for it). The agent does not write there; you summarise its report into a
   `handoff` note.
