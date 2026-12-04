@@ -43,7 +43,8 @@ The ticket table is the only source of status. Its columns, by header name:
 | `parent` | the group it belongs to; empty for a top-level ticket |
 | `item` | what it is, for humans; at most 100 characters, details go in a note |
 | `size` | S, S–M, M, M–L, L, L–XL, XL — weights the progress bar |
-| `status` | a word: `done` 🟢 · `landing` 🔵 merging · `review` 💋 waits for the user · `wip` 🟡 · `todo` 🔴 · `hold` ⏸ · `none` ➖ out of scope · `proposed` 💡 |
+| `status` | a word: `done` 🟢 · `landing` 🔵 merging · `review` 💋 waits for the user · `wip` 🟡 · `todo` ⚪ · `hold` ⏸ · `none` ❌ out of scope · `proposed` 💡 |
+| `attention` | why the ticket needs the user, shown as ⚠️ beside its status; a ticket in review shows ⚠️ on its own |
 | `origin` | `found` (added as found work) or `replan`; set once, never changed |
 
 Extra columns (e.g. `decomp`) are allowed and kept. Plans are two levels:
@@ -87,6 +88,7 @@ track_show [id]                 a ticket's row, children and notes — read it b
                                 no id: the project's own notes
 track_next                      the wip/review/landing leaves and the one todo that may start
 track_set id status             done landing review wip todo hold none; hold and none need a reason
+track_attention id [reason]     ⚠️ the ticket needs the user (a question, a decision, a check only they can make); no reason clears it; done clears it
 track_note text [id] [kind]     kind: note, handoff, decision, open, status; no id: a note on the project
 track_add id size item [parent] found work or a proposal (see Rules)
 track_split id pieces           the work at hand into [{id, size, item}]
