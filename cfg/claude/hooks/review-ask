@@ -1,0 +1,14 @@
+#!/bin/bash
+# Usage: review-ask REPO BRANCH
+# Prints what a review ask names: the commits origin/main..BRANCH and the
+# command that opens them. Fails unless BRANCH exists in REPO.
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: review-ask REPO BRANCH" >&2; exit 2; }
+repo=$(cd "$1" && pwd)
+branch=$2
+if ! git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then
+    echo "review-ask: no branch $branch in $repo" >&2
+    exit 1
+fi
+git -C "$repo" log --reverse --format='%h %s' "origin/main..refs/heads/$branch"
+echo "cd $repo && g review $branch"
