@@ -10,7 +10,12 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
 
-SCRIPT = Path(__file__).resolve().parent / "review_inbox.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "opt"
+    / "claude-hooks"
+    / "review_inbox.py"
+)
 LOADER = SourceFileLoader("review_inbox", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 assert SPEC is not None

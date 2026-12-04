@@ -8,7 +8,12 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
 
-SCRIPT = Path(__file__).resolve().parent / "agent_cap.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "opt"
+    / "claude-hooks"
+    / "agent_cap.py"
+)
 LOADER = SourceFileLoader("agent_cap", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 assert SPEC is not None

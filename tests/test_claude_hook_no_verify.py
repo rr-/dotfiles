@@ -6,7 +6,12 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
 
-SCRIPT = Path(__file__).resolve().parent / "no_verify.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "opt"
+    / "claude-hooks"
+    / "no_verify.py"
+)
 LOADER = SourceFileLoader("no_verify", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 assert SPEC is not None

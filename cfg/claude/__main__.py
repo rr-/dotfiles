@@ -5,6 +5,7 @@ from cfg.theme.render import CLAUDE_THEME
 from libdotfiles.util import (
     HOME_DIR,
     PKG_DIR,
+    REPO_ROOT_DIR,
     create_dir,
     create_symlinks,
     run,
@@ -17,6 +18,9 @@ MODS_DIR = PKG_DIR / "mods"
 OWN_SKILLS_DIR = PKG_DIR / "skills"
 # plugins in skills/<name> load in every session
 SKILLS_DIR = CLAUDE_DIR / "skills"
+# hooks a project's settings wire in by path
+HOOKS_DIR = CLAUDE_DIR / "hooks"
+OWN_HOOKS_DIR = REPO_ROOT_DIR / "opt" / "claude-hooks"
 
 
 def point_at_our_theme() -> None:
@@ -44,4 +48,9 @@ create_symlinks(
         if parent.exists()
         for src_dir in parent.iterdir()
     ]
+)
+
+create_dir(HOOKS_DIR)
+create_symlinks(
+    [(path, HOOKS_DIR / path.name) for path in OWN_HOOKS_DIR.glob("*.py")]
 )
