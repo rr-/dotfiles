@@ -239,6 +239,29 @@ class Notes:
     def toggle_approve(self) -> None:
         self.toggle_here("approved")
 
+    def approve_here(self, whole_commit: bool = False) -> None:
+        """Approve the file whose page this is, or with whole_commit the
+        commit; unlike the keys, never take a verdict back."""
+        if not self.reviewing():
+            return
+        kind, index = self.pages[self.current_page()]
+        if not whole_commit and kind != "file":
+            self.flash(
+                "not on a file - :approve for the commit", "state.error"
+            )
+            return
+        ci = self.current_commit()
+        if (
+            ci is not None
+            and (
+                self.verdict(ci) if whole_commit else self.file_verdict(index)
+            )
+            == "approved"
+        ):
+            self.flash("already approved", "text.faint")
+            return
+        self.toggle_here("approved", whole_commit)
+
     def toggle_changes(self) -> None:
         self.toggle_here("changes requested")
 

@@ -855,7 +855,7 @@ class App(Draw, Notes):
                 self.search_next(-1)
             case "e":
                 self.edit()
-            case "r":
+            case "C-r":
                 self.reload()
             case "+":
                 self.set_context(self.context + (n or CONTEXT_STEP), False)
@@ -877,16 +877,14 @@ class App(Draw, Notes):
             case "<":
                 for _ in range(n or 1):
                     self.goto_next("commit", -1)
-            case "M-a":
+            case "M-a" | "a":
                 self.toggle_approve()
-            case "M-r":
+            case "M-r" | "r":
                 self.toggle_changes()
-            case "M-A":
+            case "M-A" | "A":
                 self.toggle_here("approved", whole_commit=True)
-            case "M-R":
+            case "M-R" | "R":
                 self.toggle_here("changes requested", whole_commit=True)
-            case "a" if self.review is not None:
-                self.flash("approving is Alt+a now", "state.warning")
             case "]n":
                 for _ in range(n or 1):
                     self.goto_thread(1)
@@ -958,6 +956,8 @@ class App(Draw, Notes):
                     node.expanded = True
             noun = "verdict" if n == 1 else "verdicts"
             self.flash(f"took back {n} {noun}")
+        elif cmd in ("approve", "approve-file"):
+            self.approve_here(whole_commit=cmd == "approve")
         elif cmd in ("h", "help"):
             self.show_help = True
             self.help_top = 0

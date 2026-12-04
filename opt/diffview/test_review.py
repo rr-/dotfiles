@@ -609,7 +609,7 @@ class AppTests(RepoTest):
         self.assertTrue(self.store.is_open(root["id"]))
         self.assertEqual(len(self.store.replies(root["id"])), 1)
 
-        self.keys(app, "C", *"split it", "enter", "a")
+        self.keys(app, "C", *"split it", "enter")
         self.assertNotIn("Add two lines", self.store.approvals)
         self.keys(app, "<", "M-a")
         self.assertTrue(self.store.approvals["Add two lines"])
@@ -655,13 +655,13 @@ class AppTests(RepoTest):
         app = self.app()
         before = len(app.files)
         git(self.repo, "reset", "-q", "--hard", "main")
-        self.keys(app, "r")
+        self.keys(app, "C-r")
         self.assertIn("nothing is left", app.alert[0])
         self.assertEqual(len(app.files), before)
         self.keys(app, "q")
         self.assertIsNone(app.alert)
         git(self.repo, "branch", "-m", "main", "gone")
-        self.keys(app, "r")
+        self.keys(app, "C-r")
         self.assertIn("git failed", app.alert[0])
         self.assertTrue(any("main" in line for line in app.alert[1]))
         self.assertEqual(len(app.files), before)
@@ -733,6 +733,37 @@ class AppTests(RepoTest):
         self.keys(app, ".", "M-r")
         self.assertEqual(app.file_verdict(0), "changes requested")
         self.assertEqual(app.verdict(0), "changes requested")  # its only
+
+    def test_r_requests_changes_and_C_r_reloads(self) -> None:
+        app = self.app()
+        self.keys(app, ".", "r")
+        fi = app.current_file()
+        self.assertEqual(app.file_verdict(fi), "changes requested")
+        self.keys(app, "r")
+        self.assertEqual(app.file_verdict(fi), "")
+        self.keys(app, "C-r")
+        self.assertEqual(app.message[0], "reloaded")
+
+    def test_A_and_the_approve_commands(self) -> None:
+        self.add_tree()
+        app = self.app()
+        title = "Add a tree"
+        self.keys(app, ">", ".", "A")
+        fi = app.current_file()
+        self.assertEqual(app.file_verdict(fi), "approved")
+        self.keys(app, "A")
+        self.assertEqual(app.file_verdict(fi), "")
+        app.command("approve-file")
+        app.command("approve-file")  # stays approved
+        self.assertEqual(app.file_verdict(fi), "approved")
+        self.assertEqual(self.store.verdict(title), "")
+        self.keys(app, "<", ">")
+        app.command("approve-file")  # a message page is no file
+        self.assertEqual(self.store.verdict(title), "")
+        self.keys(app, ".")
+        app.command("approve")
+        app.command("approve")  # stays approved
+        self.assertEqual(self.store.verdict(title), "approved")
 
     def test_the_files_give_their_commit_its_verdict(self) -> None:
         self.add_tree()

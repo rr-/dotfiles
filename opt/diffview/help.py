@@ -39,18 +39,20 @@ review (git review)
                    or reply in a thread
   C                comment on the whole commit
   x                resolve the thread, or open it again
-  M-a              approve the file whose page this is, or on a message
+  a  M-a           approve the file whose page this is, or on a message
                    page the commit, or take it back (Alt+a); a file's
                    verdict lapses once its diff changes; once every
                    file has one, the commit takes theirs
-  M-r              request changes, the same way (Alt+r)
-  M-A M-R          approve the commit or request changes on it, from
+  r  M-r           request changes, the same way (Alt+r)
+  A  R  M-A M-R    approve the commit or request changes on it, from
                    any of its pages (Alt+Shift+a and r); approving it
                    approves each file, and a file that changes later
                    alone goes back to neutral
   ]n [n            next / previous open thread
   ]u [u            next / previous file not approved yet
   zu               hide / show resolved threads
+  :approve-file    approve the file whose page this is
+  :approve         approve the whole commit, from any of its pages
   :reset           take back the verdicts of this commit and its files
   :resetall        the same, for every commit
   in the prompt    Enter saves, C-e goes on in $EDITOR, Esc drops it
@@ -64,7 +66,7 @@ mouse
 other
   / ?  n N         search forward / backward, next / previous match
   e                open $EDITOR at the cursor line
-  r                rerun git, and read the comments again
+  C-r              rerun git, and read the comments again
   :h :help         this list
   q ZZ :q          quit
 """
