@@ -10,7 +10,14 @@ from pathlib import Path
 
 from .draw import FINDER_ROWS, Draw
 from .finder import rank
-from .gitio import GitError, git_root, initial_context, run_git
+from .gitio import (
+    GitError,
+    git_common_dir,
+    git_dir,
+    git_root,
+    initial_context,
+    run_git,
+)
 from .highlight import Highlight, highlight_file
 from .model import (
     TRAILER_RE,
@@ -28,6 +35,7 @@ from .sources import TreeSource
 from .term import Mouse, Terminal
 from .theme import PLAIN, Style, role
 from .tree import Node, build_tree, walk_tree
+from .watch import Watcher
 
 CONTEXT_STEP = 3
 REBUILD_EVERY = 0.1  # seconds between rebuilds while a source reads
@@ -63,6 +71,7 @@ class App(Draw, Notes):
         self.picked = 0  # the match the file finder is on
         self.help_top = 0
         self.source = source
+        self.watcher: Watcher | None = None
         self.rebuilt = 0.0  # when rows were last rebuilt for the source
         self.root = git_root()
         self.folded: set[str] = set()
@@ -95,6 +104,7 @@ class App(Draw, Notes):
     # model
 
     def load(self, text: str) -> None:
+        self.text = text
         files, commits = parse_diff(text)
         if self.unit is not None:
             files, commits = self.unit(files)
@@ -279,6 +289,56 @@ class App(Draw, Notes):
         self.load(text)
         self.restore(mark)
         self.flash("reloaded")
+
+    def refresh(self, kinds: set[str]) -> None:
+        """Take in what changed on disk, as the watcher says, without a
+        word: git failing or showing nothing, as midway through a rebase,
+        keeps the diff from before until C-r asks out loud."""
+        rerun = (
+            "git" in kinds
+            and self.git_args is not None
+            and self.source is None
+        )
+        if not rerun and "review" not in kinds:
+            return
+        self.reload_review()
+        mark = self.mark()
+        if rerun:
+            try:
+                text = run_git(self.git_cmd, self.diff_args())
+            except GitError:
+                text = None
+            if text is not None and text != self.text and parse_diff(text)[0]:
+                self.load(text)
+                self.restore(mark)
+                return
+        self.build_rows()
+        self.restore(mark)
+
+    def poll_watch(self) -> None:
+        """Refresh for what the watcher saw, unless a prompt is open: the
+        changes wait for it to close."""
+        if self.watcher is not None and self.prompt is None:
+            if kinds := self.watcher.take():
+                self.refresh(kinds)
+
+    def start_watch(self) -> None:
+        if self.git_args is None and self.review is None:
+            return  # a diff from stdin: nothing on disk to follow
+        gd = git_dir()
+        if gd is None:
+            return
+        worktree = None
+        if self.git_cmd == "diff" and self.git_args is not None:
+            worktree = self.root  # a diff may be against the worktree
+        self.watcher = Watcher(
+            gd,
+            git_common_dir(),
+            self.review.path if self.review is not None else None,
+            worktree,
+            self.term._wake,
+        )
+        self.watcher.start()
 
     def rerun(self) -> str | None:
         """git's output again, or None, with a box that says why not."""
@@ -1044,16 +1104,25 @@ class App(Draw, Notes):
                 self.flash(":help for the keys", "text.faint")
             if self.source is not None:
                 self.source.start(self.files, self.term._wake)
-            while True:
-                self.poll_source()
-                self.draw()
-                key = self.term.read_key()
-                if key is None:
-                    continue
-                try:
-                    if isinstance(key, Mouse):
-                        self.mouse(key)
-                    else:
-                        self.handle(key)
-                except Quit:
-                    return
+            self.start_watch()
+            try:
+                self.loop()
+            finally:
+                if self.watcher is not None:
+                    self.watcher.stop()
+
+    def loop(self) -> None:
+        while True:
+            self.poll_source()
+            self.poll_watch()
+            self.draw()
+            key = self.term.read_key()
+            if key is None:
+                continue
+            try:
+                if isinstance(key, Mouse):
+                    self.mouse(key)
+                else:
+                    self.handle(key)
+            except Quit:
+                return

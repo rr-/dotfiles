@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from diffview.session import Session
 from diffview.sources import TreeSource
 from diffview.term import Mouse
 from diffview.tree import walk_tree
+from diffview.watch import Watcher
 
 BODY = [f"line {i}" for i in range(1, 21)]
 
@@ -96,6 +98,59 @@ class RepoTest(unittest.TestCase):
             return at
         line = files[at[1]].hunks[at[2]].lines[at[3]]
         return ("line", line.text, line.new)
+
+
+class WatcherTests(RepoTest):
+    def watcher(self, **kw) -> tuple[Watcher, threading.Event]:
+        woke = threading.Event()
+        w = Watcher(
+            self.repo / ".git",
+            self.repo / ".git",
+            self.repo / ".git/review.jsonl",
+            self.repo,
+            woke.set,
+            **kw,
+        )
+        w.start()
+        self.addCleanup(w.stop)
+        return w, woke
+
+    def wait_for(self, w: Watcher, woke: threading.Event) -> set[str]:
+        self.assertTrue(woke.wait(5), "the watcher never woke")
+        woke.clear()
+        return w.take()
+
+    def test_inotify_sees_the_worktree_refs_and_review(self) -> None:
+        w, woke = self.watcher()
+        self.assertIsNotNone(w.inotify)
+        self.write("a.txt", ["changed"])
+        self.assertEqual(self.wait_for(w, woke), {"git"})
+        git(self.repo, "commit", "-qam", "Change")
+        self.assertIn("git", self.wait_for(w, woke))
+        self.comment_on("new one")
+        self.assertEqual(self.wait_for(w, woke), {"review"})
+
+    def test_a_new_directory_is_watched(self) -> None:
+        w, woke = self.watcher()
+        (self.repo / "sub").mkdir()
+        self.wait_for(w, woke)
+        (self.repo / "sub/b.txt").write_text("b\n")
+        self.assertEqual(self.wait_for(w, woke), {"git"})
+
+    def test_a_swap_file_is_no_change(self) -> None:
+        w, woke = self.watcher()
+        (self.repo / ".a.txt.swp").write_text("x")
+        self.assertFalse(woke.wait(0.6))
+
+    def test_polling_sees_a_file_renamed_over(self) -> None:
+        w, woke = self.watcher(use_inotify=False, poll_every=0.1)
+        self.assertIsNone(w.inotify)
+        new = self.repo / "a.new"
+        new.write_text("\n".join(BODY) + "\n")  # same size and content
+        os.replace(new, self.repo / "a.txt")  # a new inode
+        self.assertEqual(self.wait_for(w, woke), {"git"})
+        self.comment_on("new one")
+        self.assertEqual(self.wait_for(w, woke), {"review"})
 
 
 class AnchorTests(RepoTest):
@@ -743,6 +798,22 @@ class AppTests(RepoTest):
         self.assertEqual(app.file_verdict(fi), "")
         self.keys(app, "C-r")
         self.assertEqual(app.message[0], "reloaded")
+
+    def test_a_refresh_follows_the_repository_quietly(self) -> None:
+        app = self.app()
+        app.flash("before")
+        self.write("a.txt", ["top", *BODY[:10], "new one", "new two"])
+        git(self.repo, "commit", "-qam", "More")
+        app.refresh({"git"})
+        self.assertEqual(len(app.commits), 2)
+        self.assertEqual(app.message[0], "before")  # not a word
+        self.comment_on("new one")
+        app.refresh({"review"})
+        self.assertTrue(any(r.kind == "note" for r in app.rows))
+        git(self.repo, "branch", "-m", "main", "gone")
+        app.refresh({"git"})  # git fails: the diff stays, no box
+        self.assertEqual(len(app.commits), 2)
+        self.assertIsNone(app.alert)
 
     def test_A_and_the_approve_commands(self) -> None:
         self.add_tree()

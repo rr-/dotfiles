@@ -66,7 +66,10 @@ mouse
 other
   / ?  n N         search forward / backward, next / previous match
   e                open $EDITOR at the cursor line
-  C-r              rerun git, and read the comments again
+  C-r              rerun git, and read the comments again; the view
+                   also follows the repository and the comments by
+                   itself as they change, quietly keeping the diff
+                   from before while git fails or shows nothing
   :h :help         this list
   q ZZ :q          quit
 """

@@ -56,6 +56,16 @@ def run_git(cmd: str, args: list[str]) -> str:
     return proc.stdout.decode(errors="replace")
 
 
+def git_dir() -> Path | None:
+    """This worktree's own .git, where its HEAD and index are."""
+    proc = subprocess.run(
+        ["git", "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+    )
+    return Path(proc.stdout.strip()) if proc.returncode == 0 else None
+
+
 def git_common_dir() -> Path:
     """The .git shared by every worktree of the repository."""
     proc = subprocess.run(
