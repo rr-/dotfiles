@@ -36,6 +36,26 @@ _git-review() {
     esac
 }
 
+# j (myjust): recipes as just completes them, from justfile.user when
+# there is one; a recipe's arguments from the justfile's private
+# _complete-<recipe> recipe, one value a line, when it has one
+_myjust() {
+    local -a file=()
+    [[ -f justfile.user ]] && file=(-f justfile.user)
+    if (( CURRENT > 2 )) \
+        && just $file --show "_complete-$words[2]" &>/dev/null; then
+        local -a values=("${(@f)$(just $file "_complete-$words[2]" 2>/dev/null)}")
+        _describe -t values "$words[2] argument" values
+        return
+    fi
+    (( $+functions[_clap_dynamic_completer_just] )) \
+        || source <(JUST_COMPLETE=zsh just)
+    words=(just $file "${(@)words[2,-1]}")
+    (( CURRENT += $#file ))
+    _clap_dynamic_completer_just
+}
+compdef _myjust myjust
+
 source ~/.zprofile
 eval "$(zoxide init zsh)"
 
