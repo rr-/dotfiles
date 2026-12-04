@@ -40,6 +40,10 @@ from .watch import Watcher
 CONTEXT_STEP = 3
 REBUILD_EVERY = 0.1  # seconds between rebuilds while a source reads
 FULL_CONTEXT = 1_000_000  # as -U, enough to show every line of a file
+MAX_JUMPS = 100
+# Keys that jump as vim's do, so C-o comes back from them; leaving the
+# page, a prompt's Enter that moves and a click that does always count.
+JUMP_KEYS = set("gg G home end n N ]n [n ]] [[ } {".split())
 
 
 class App(Draw, Notes):
@@ -84,6 +88,10 @@ class App(Draw, Notes):
         self.prompt: tuple[str, str] | None = None
         self.prompt_pos = 0  # the cursor, in characters
         self.drafts: dict[tuple, str] = {}  # comments left with Esc
+        # Where C-o and C-i go, as marks; jump_at is the one C-o left the
+        # cursor on, or len(jumps) when it is anywhere else.
+        self.jumps: list[tuple] = []
+        self.jump_at = 0
         self.search: tuple[re.Pattern, int] | None = None
         self.message = ("", PLAIN)
         self.show_help = False
@@ -642,6 +650,69 @@ class App(Draw, Notes):
                 return
         self.flash("every file is approved", "state.success")
 
+    def goto_rejected(self, step: int) -> None:
+        """Jump to the next or the previous page with changes requested,
+        a file's or a commit's message page, round the end."""
+        if not self.reviewing():
+            return
+        here = self.current_page()
+        count = len(self.pages)
+        for off in range(1, count + 1):
+            page = (here + off * step) % count
+            kind, index = self.pages[page]
+            verdict = (
+                self.file_verdict(index)
+                if kind == "file"
+                else self.verdict(index)
+            )
+            if verdict == "changes requested":
+                if (page > here) != (step > 0):
+                    self.flash("search wrapped around", "state.warning")
+                self.goto_page(page)
+                return
+        self.flash("no changes requested", "state.success")
+
+    # the jump list
+
+    def jumped(self, before: tuple, jump: bool) -> None:
+        """Remember before in the jump list when the cursor jumped from it:
+        a jump key moved it, or it left its page."""
+        if before[0] == self.current_page() and (
+            not jump or self.mark() == before
+        ):
+            return
+        del self.jumps[self.jump_at :]
+        if not self.jumps or self.jumps[-1] != before:
+            self.jumps.append(before)
+        del self.jumps[:-MAX_JUMPS]
+        self.jump_at = len(self.jumps)
+
+    def jump_back(self, n: int) -> None:
+        if self.jump_at == len(self.jumps):
+            # Keep where C-o leaves from, for C-i to come back to.
+            here = self.mark()
+            if self.jumps and self.jumps[-1] == here:
+                self.jump_at -= 1
+            else:
+                self.jumps.append(here)
+        if self.jump_at - n < 0 or not self.jumps:
+            self.jump_at = min(self.jump_at, len(self.jumps))
+            self.flash("at the oldest jump", "state.warning")
+            return
+        self.jump_at -= n
+        self.goto_mark(self.jumps[self.jump_at])
+
+    def jump_forward(self, n: int) -> None:
+        if self.jump_at + n >= len(self.jumps):
+            self.flash("at the newest jump", "state.warning")
+            return
+        self.jump_at += n
+        self.goto_mark(self.jumps[self.jump_at])
+
+    def goto_mark(self, mark: tuple) -> None:
+        self.restore(mark)
+        self.set_cur(self.cur, "jump")
+
     def goto_next(self, kind: str, step: int) -> None:
         """Jump to the next hunk or commit header."""
         rng = (
@@ -791,8 +862,16 @@ class App(Draw, Notes):
         if self.show_help or self.alert:
             self.help_key(key)
             return
+        before = self.mark()
         if self.prompt is not None:
+            submit = key == "enter" and self.prompt[0] in (
+                "/",
+                "?",
+                ":",
+                "file",
+            )
             self.prompt_key(key)
+            self.jumped(before, submit)
             return
         self.message = ("", PLAIN)
 
@@ -808,7 +887,14 @@ class App(Draw, Notes):
         self.count = ""
 
         self.common_key(key, n)
+        if key not in ("C-o", "C-i", "tab"):
+            self.jumped(before, key in JUMP_KEYS)
         self.sync_tree()
+
+    def on_mouse(self, ev: Mouse) -> None:
+        before = self.mark()
+        self.mouse(ev)
+        self.jumped(before, False)
 
     def common_key(self, key: str, n: int | None) -> None:
         h = self.view_h
@@ -871,6 +957,16 @@ class App(Draw, Notes):
             case "[u":
                 for _ in range(n or 1):
                     self.goto_unapproved(-1)
+            case "]r":
+                for _ in range(n or 1):
+                    self.goto_rejected(1)
+            case "[r":
+                for _ in range(n or 1):
+                    self.goto_rejected(-1)
+            case "C-o":
+                self.jump_back(n or 1)
+            case "C-i" | "tab":
+                self.jump_forward(n or 1)
             case "zd":
                 self.fold_dirs = not self.fold_dirs
                 if not self.fold_dirs:
@@ -1121,7 +1217,7 @@ class App(Draw, Notes):
                 continue
             try:
                 if isinstance(key, Mouse):
-                    self.mouse(key)
+                    self.on_mouse(key)
                 else:
                     self.handle(key)
             except Quit:

@@ -917,6 +917,56 @@ class AppTests(RepoTest):
         fi = app.current_file()
         return None if fi is None else app.files[fi].path
 
+    def test_brackets_r_walk_what_has_changes_requested(self) -> None:
+        self.add_tree()
+        app = self.app()
+        self.keys(app, "]", "r")
+        self.assertIn("no changes requested", app.message[0])
+        self.goto_path(app, "src/a/y.txt")
+        self.keys(app, "r")
+        self.goto_path(app, "doc/w.txt")
+        self.keys(app, "]", "r")
+        self.assertEqual(self.path(app), "src/a/y.txt")
+        self.keys(app, "gg", "<", "R")  # the first commit's message page
+        page = app.current_page()
+        self.keys(app, "]", "r")
+        self.assertEqual(self.path(app), "src/a/y.txt")
+        self.keys(app, "]", "r")  # round the end
+        self.assertEqual(app.current_page(), page)
+        self.assertIn("wrapped", app.message[0])
+        self.keys(app, "[", "r")
+        self.assertEqual(self.path(app), "src/a/y.txt")
+
+    def goto_path(self, app: App, path: str) -> None:
+        app.goto_file(
+            next(i for i, f in enumerate(app.files) if f.path == path)
+        )
+        app.sync_tree()
+
+    def test_C_o_and_C_i_walk_the_jumps(self) -> None:
+        self.add_tree()
+        app = self.app()
+        start = app.mark()
+        self.keys(app, ".", ".")  # two pages: two jumps
+        second = app.mark()
+        self.keys(app, "G", "k")  # G jumps from second, k is no jump
+        moved = app.mark()
+        self.keys(app, "C-o")
+        self.assertEqual(app.mark(), second)
+        self.keys(app, "C-o", "C-o")
+        self.assertEqual(app.mark(), start)
+        self.keys(app, "C-o")
+        self.assertIn("oldest", app.message[0])
+        self.keys(app, "C-i", "C-i")
+        self.assertEqual(app.mark(), second)
+        self.keys(app, "tab")  # C-i, as the terminal sends it
+        self.assertEqual(app.mark(), moved)  # where C-o first left from
+        self.keys(app, "C-i")
+        self.assertIn("newest", app.message[0])
+        self.keys(app, "C-o", "C-o", "C-o", ".")  # a new jump drops the rest
+        self.keys(app, "C-i")
+        self.assertIn("newest", app.message[0])
+
     def test_brackets_d_walk_directories(self) -> None:
         self.add_tree()
         app = self.app()

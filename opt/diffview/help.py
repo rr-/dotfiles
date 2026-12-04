@@ -11,6 +11,8 @@ movement
   zz zt zb         cursor line to middle / top / bottom
   h l  0 $         scroll sideways, back to the start, to the end
   :N               line N of the new file
+  C-o C-i (tab)    back / forward through the jumps, as in vim: a
+                   page left, gg G, a search, ]n ]] } and the like
 
 files and hunks
   C-j C-k  J K     next / previous page: a commit message, or a file
@@ -50,6 +52,8 @@ review (git review)
                    alone goes back to neutral
   ]n [n            next / previous open thread
   ]u [u            next / previous file not approved yet
+  ]r [r            next / previous file or commit with changes
+                   requested
   zu               hide / show resolved threads
   :approve-file    approve the file whose page this is
   :approve         approve the whole commit, from any of its pages
