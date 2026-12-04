@@ -280,7 +280,7 @@ class Notes:
             kind = "commit"
         if kind == "file":
             what = self.files[index].path
-            files = [fi for fi, f in enumerate(self.files) if f.commit == ci]
+            files = self.commit_files.get(ci, [])
             was = self.files_verdict(files)
             now = self.session.toggle_file_verdict(index, verdict)
             self.follow_files(ci, was, self.files_verdict(files))

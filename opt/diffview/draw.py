@@ -43,11 +43,12 @@ class Draw:
 
     def draw(self) -> None:
         self.width, self.height = self.term.size()
-        self.rewrap(self.diff_width())
+        # The tree's width walks the whole tree: once a frame.
+        tree_w = self.tree_width() if self.tree_visible else 0
+        diff_w = self.width - tree_w - 1 if tree_w else self.width
+        self.rewrap(diff_w)
         self.follow()
         out = ["\x1b[?2026h"]
-        tree_w = self.tree_width() if self.tree_visible else 0
-        diff_w = self.diff_width()
         tree_lines = self.draw_tree(tree_w) if tree_w else []
         diff_lines = self.draw_diff(diff_w)
         sep = sgr(Style(fg=role("text.faint"))) + "│\x1b[0m"
@@ -196,11 +197,11 @@ class Draw:
 
     def files_left(self, ci: int | None = None) -> list[FileDiff]:
         """The files of commits not approved yet, or of commit ci."""
-        return [
-            f
-            for f in self.files
-            if (ci is None or f.commit == ci) and not self.approved(f.commit)
-        ]
+        if ci is not None:
+            if self.approved(ci):
+                return []
+            return [self.files[fi] for fi in self.commit_files.get(ci, [])]
+        return [f for f in self.files if not self.approved(f.commit)]
 
     def commit_counts(self, ci: int) -> str:
         """How much of a commit is left: its files and lines, until it is

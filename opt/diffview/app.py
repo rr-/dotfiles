@@ -41,6 +41,7 @@ CONTEXT_STEP = 3
 REBUILD_EVERY = 0.1  # seconds between rebuilds while a source reads
 FULL_CONTEXT = 1_000_000  # as -U, enough to show every line of a file
 MAX_JUMPS = 100
+DRAW_EVERY = 0.05  # seconds between frames while keys come faster
 # Keys that jump as vim's do, so C-o comes back from them; leaving the
 # page, a prompt's Enter that moves and a click that does always count.
 JUMP_KEYS = set("gg G home end n N ]n [n ]] [[ } {".split())
@@ -130,6 +131,9 @@ class App(Draw, Notes):
             if n.file is not None
         ]
         self.files = [files[i] for i in order]
+        self.commit_files: dict[int, list[int]] = {}
+        for fi, f in enumerate(self.files):
+            self.commit_files.setdefault(f.commit, []).append(fi)
         self.tree = build_tree(self.files, self.commits, by_commit)
         self.highlights: dict[int, Highlight] = {}
         # A reload (new context, a refresh) can leave fewer rows than the
@@ -823,9 +827,7 @@ class App(Draw, Notes):
                     n.expanded = False
 
     def dir_files(self, node: Node) -> list[int]:
-        if node.file is not None:
-            return [node.file]
-        return [fi for c in node.children.values() for fi in self.dir_files(c)]
+        return node.files()
 
     def dir_approved(self, node: Node) -> bool:
         """Every file under the directory is approved, in a review."""
@@ -1208,10 +1210,15 @@ class App(Draw, Notes):
                     self.watcher.stop()
 
     def loop(self) -> None:
+        drawn = 0.0
         while True:
             self.poll_source()
             self.poll_watch()
-            self.draw()
+            # A held key draws now and then, not once per repeat.
+            now = time.monotonic()
+            if not self.term.pending() or now - drawn > DRAW_EVERY:
+                self.draw()
+                drawn = now
             key = self.term.read_key()
             if key is None:
                 continue

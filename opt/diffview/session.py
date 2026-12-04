@@ -26,6 +26,10 @@ class Session:
         self.store = store
         self.files = files
         self.commits = commits
+        # Each unit's files, so a verdict needs no walk over all of them.
+        self.unit_files: dict[int, list[int]] = {}
+        for fi, f in enumerate(files):
+            self.unit_files.setdefault(f.commit, []).append(fi)
         self.place()
 
     # units
@@ -137,11 +141,11 @@ class Session:
         """The digest of each file of the unit, or None while one is
         still loading."""
         out = {}
-        for f in self.files:
-            if f.commit == ci:
-                if f.digest is None:
-                    return None
-                out[f.path] = f.digest
+        for fi in self.unit_files.get(ci, []):
+            f = self.files[fi]
+            if f.digest is None:
+                return None
+            out[f.path] = f.digest
         return out
 
     def verdict(self, ci: int | None) -> str:
@@ -152,7 +156,7 @@ class Session:
         key = self.unit_key(ci)
         verdict = self.store.verdict(key)
         if verdict == "approved" and self.store.commit_digests.get(key):
-            files = [fi for fi, f in enumerate(self.files) if f.commit == ci]
+            files = self.unit_files.get(ci, [])
             if any(self.file_verdict(fi) != "approved" for fi in files):
                 return ""
         return verdict
@@ -231,8 +235,9 @@ class Session:
         if self.store.verdict(key):
             self.store.approve(key, False)
             n += 1
-        for f in self.files:
-            if f.commit == ci and self.store.file_verdicts.get((key, f.path)):
+        for fi in self.unit_files.get(ci, []):
+            f = self.files[fi]
+            if self.store.file_verdicts.get((key, f.path)):
                 self.store.approve(key, False, path=f.path)
                 n += 1
         return n
@@ -240,9 +245,9 @@ class Session:
     def file_verdicts_of(self, ci: int) -> list[tuple[str, str]]:
         """The files of a unit that have a verdict, with it."""
         return [
-            (f.path, v)
-            for fi, f in enumerate(self.files)
-            if f.commit == ci and (v := self.file_verdict(fi))
+            (self.files[fi].path, v)
+            for fi in self.unit_files.get(ci, [])
+            if (v := self.file_verdict(fi))
         ]
 
     def summary(self) -> tuple[int, int, int]:

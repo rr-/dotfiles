@@ -163,6 +163,13 @@ class Terminal:
             return True
         return False
 
+    def pending(self) -> bool:
+        """More input is waiting, as when a key is held down."""
+        if self.buf:
+            return True
+        ready, _, _ = select.select([self.fd], [], [], 0)
+        return bool(ready)
+
     def read_key(self) -> str | Mouse | None:
         """The next key, or None when the terminal was resized."""
         if not self.buf and not self._fill(None):

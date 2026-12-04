@@ -15,6 +15,11 @@ class Node:
     commit: bool = False
     rank: int = 0
     message: int | None = None  # the commit whose message this leaf opens
+    # The tree keeps its shape once built: its order and each directory's
+    # files are worked out once, at the first ask.
+    order: list["Node"] | None = dc.field(default=None, repr=False)
+    under: list[int] | None = dc.field(default=None, repr=False)
+    walked: tuple[int, list] | None = dc.field(default=None, repr=False)
 
     @property
     def is_dir(self) -> bool:
@@ -25,7 +30,20 @@ class Node:
             kind = 0 if n.message is not None else 1 if n.is_dir else 2
             return (kind, n.rank, n.name, n.file or 0)
 
-        return sorted(self.children.values(), key=key)
+        if self.order is None:
+            self.order = sorted(self.children.values(), key=key)
+        return self.order
+
+    def files(self) -> list[int]:
+        """The files at or under the node."""
+        if self.under is None:
+            if self.file is not None:
+                self.under = [self.file]
+            else:
+                self.under = [
+                    fi for c in self.children.values() for fi in c.files()
+                ]
+        return self.under
 
 
 def build_tree(
@@ -82,10 +100,27 @@ def build_tree(
 
 
 def walk_tree(node: Node, depth: int = 0, everything: bool = False):
-    for child in node.sorted_children():
-        yield depth, child
+    """The nodes under node with their depth, in the tree's order: the
+    shown ones, or with everything the folded ones too, a walk that is
+    kept, as the tree keeps its shape."""
+    if not everything:
+        return _walk(node, depth, False)
+    if node.walked is None or node.walked[0] != depth:
+        node.walked = (depth, list(_walk(node, depth, True)))
+    return iter(node.walked[1])
+
+
+def _walk(node: Node, depth: int, everything: bool):
+    stack = [(depth, iter(node.sorted_children()))]
+    while stack:
+        d, children = stack[-1]
+        child = next(children, None)
+        if child is None:
+            stack.pop()
+            continue
+        yield d, child
         if child.is_dir and (child.expanded or everything):
-            yield from walk_tree(child, depth + 1, everything)
+            stack.append((d + 1, iter(child.sorted_children())))
 
 
 def tree_guides(node: Node, depth: int) -> str:
