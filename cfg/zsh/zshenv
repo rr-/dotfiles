@@ -65,7 +65,14 @@ alias g='command git'
     alias gst='command git stash'
     alias gref='command git reflog'
 alias w='work'
-alias j='myjust'
+# just, with the justfile.user of a repository when it has one
+j() {
+    if [[ -f justfile.user ]]; then
+        just -f justfile.user "$@"
+    else
+        just "$@"
+    fi
+}
 alias rg='rg -.'
 
 kill-defunct() {

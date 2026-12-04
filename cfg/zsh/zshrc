@@ -36,10 +36,10 @@ _git-review() {
     esac
 }
 
-# j (myjust): recipes as just completes them, from justfile.user when
+# j (zshenv): recipes as just completes them, from justfile.user when
 # there is one; a recipe's arguments from the justfile's private
 # _complete-<recipe> recipe, one value a line, when it has one
-_myjust() {
+_j() {
     local -a file=()
     [[ -f justfile.user ]] && file=(-f justfile.user)
     if (( CURRENT > 2 )) \
@@ -54,7 +54,7 @@ _myjust() {
     (( CURRENT += $#file ))
     _clap_dynamic_completer_just
 }
-compdef _myjust myjust
+compdef _j j
 
 source ~/.zprofile
 eval "$(zoxide init zsh)"

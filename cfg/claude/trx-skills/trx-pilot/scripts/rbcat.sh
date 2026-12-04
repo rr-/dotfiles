@@ -39,8 +39,10 @@ mk=$(git grep -l '^<<<<<<< ' HEAD -- src docs data 2>/dev/null | wc -l)
 sig=$(git log '--format=%G?' origin/develop..HEAD | sort -u | tr -d '\n')
 fx=$(git log --format=%s origin/develop..HEAD | grep -c '^fixup! ')
 [ "$got" = "$want" ] && [ $mk -eq 0 ] && [ "$sig" = G ] && [ $fx -eq 0 ] || { echo "#$n CHECK FAILED changelog=$([ "$got" = "$want" ] && echo ok || echo bad) markers=$mk sig=$sig fixups=$fx"; exit 1; }
-myjust trx-build-linux >/dev/null 2>&1 || { echo "#$n BUILD FAILED"; exit 1; }
-myjust test >/dev/null 2>&1; grep -q '^Fail: *0' build/tests/meson-logs/testlog.txt || { echo "#$n TESTS FAILED"; exit 1; }
+# The repository's justfile.user, as the zsh function j picks it.
+j() { if [ -f justfile.user ]; then just -f justfile.user "$@"; else just "$@"; fi; }
+j trx-build-linux >/dev/null 2>&1 || { echo "#$n BUILD FAILED"; exit 1; }
+j test >/dev/null 2>&1; grep -q '^Fail: *0' build/tests/meson-logs/testlog.txt || { echo "#$n TESTS FAILED"; exit 1; }
 git push -q --force-with-lease=$b:$old fork HEAD:refs/heads/$b 2>&1 | grep -v '^remote:'
 echo "#$n rebased: $(git rev-list --count origin/develop..HEAD) commits -> $(git rev-parse --short=10 HEAD)"
 cd $R; git worktree remove --force $W; git fetch -q fork $b

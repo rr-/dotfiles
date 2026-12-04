@@ -91,8 +91,8 @@ round state) goes in `/tmp/claude-1000`.
   the worktree (`git worktree add /tmp/claude-1000/wt-<n> -b <branch>
   <base>`; stack on an open PR's `fork/<branch>` when it depends on it),
   commit rules (CLAUDE.md, one fix per commit, `Resolves TRX<n>`), checks
-  (`prek -a`, `myjust test`, `lua-api-check` when the Lua API changes), and
-  "no push, no PR; report a draft title and body with a Testing section".
+  (`prek -a`, `just -f justfile.user test`, `lua-api-check` when the Lua
+  API changes), and "no push, no PR; report a draft title and body with a Testing section".
 - When it reports, review the result before publishing. Look for:
   duplicated mechanisms (grep for what TR1–3 already do before accepting a
   new API), changelog lines that repeat another PR's, and stacked commits
