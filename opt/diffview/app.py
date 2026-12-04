@@ -114,7 +114,17 @@ class App(Draw, Notes):
         self.files = [files[i] for i in order]
         self.tree = build_tree(self.files, self.commits, by_commit)
         self.highlights: dict[int, Highlight] = {}
+        # A reload (new context, a refresh) can leave fewer rows than the
+        # cursor's index: put it at the start of the page it was on until
+        # the caller restores the exact place.
+        rows = getattr(self, "rows", [])
+        page = rows[self.cur].page if 0 <= self.cur < len(rows) else 0
         self.build_rows()
+        if self.pages:
+            page = self.clamp(page, 0, len(self.pages) - 1)
+            self.cur = self.top = self.spans[page][0]
+        else:
+            self.cur = self.top = 0
         self.fold_approved()
         if self.session and (n := len(self.session.lapsed())):
             noun = "file" if n == 1 else "files"
