@@ -44,7 +44,7 @@ The ticket table is the only source of status. Its columns, by header name:
 | `item` | what it is, for humans; at most 100 characters, details go in a note |
 | `size` | S, S–M, M, M–L, L, L–XL, XL — weights the progress bar |
 | `status` | a word: `done` 🟢 · `landing` 🔵 merging · `review` 💋 waits for the user · `wip` 🟡 · `todo` ⚪ · `hold` ⏸ · `none` ❌ out of scope · `proposed` 💡 |
-| `attention` | why the ticket needs the user, shown as ⚠️ beside its status; a ticket in review shows ⚠️ on its own |
+| `attention` | why the ticket needs the user, shown as ⚠️ at the end of its row; a ticket in review shows ⚠️ on its own |
 | `origin` | `found` (added as found work) or `replan`; set once, never changed |
 
 Extra columns (e.g. `decomp`) are allowed and kept. Plans are two levels:
