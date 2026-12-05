@@ -191,6 +191,8 @@ alias wordhippo='dict -e wordhippo'
 alias synonim='dict -e synonim'
 alias edict='dict -e edict'
 alias jmdict='dict -e jmdict'
+alias wikt='dict -e wikt'
+alias opierunek='dict -e sjp'  # wikt i opierunek
 
 alias tmp=ul-tmp
 
