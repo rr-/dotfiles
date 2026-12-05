@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from pygments.token import Generic, Keyword, String, Token
@@ -18,7 +19,7 @@ from diffview.app import App
 from diffview.cli import branch_list, branch_review, open_review, review_list
 from diffview.finder import rank
 from diffview.gitio import branch_diff_args, log_args, run_git
-from diffview.highlight import markdown_lines, wrap_tokens
+from diffview.highlight import Highlighter, markdown_lines, wrap_tokens
 from diffview.model import ANSI_RE, parse_diff
 from diffview.prompt import edit_line
 from diffview.review import Review, make_anchor, place
@@ -671,6 +672,19 @@ class AppTests(RepoTest):
         self.assertIn("comment: ok", ANSI_RE.sub("", typed[-1]))
         self.keys(app, "esc")
         self.assertIn("new one", frames[-1])
+
+    def test_big_files_are_colored_in_the_back(self) -> None:
+        app = self.app()
+        woke = threading.Event()
+        app.highlighter = Highlighter(app.root, woke.set)
+        self.addCleanup(app.highlighter.stop)
+        with unittest.mock.patch("diffview.app.SYNC_LINES", 0):
+            self.assertEqual(app.highlight(0).tokens, {})
+            self.assertTrue(woke.wait(5))
+            app.dirty = False
+            app.poll_highlights()
+        self.assertTrue(app.dirty)
+        self.assertTrue(app.highlights[0].tokens)
 
     def test_comment_reply_resolve_approve(self) -> None:
         app = self.app()

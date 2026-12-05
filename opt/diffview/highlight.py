@@ -4,6 +4,8 @@ import dataclasses as dc
 import difflib
 import functools
 import re
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from pygments.lexer import Lexer
@@ -184,3 +186,80 @@ def wrap_tokens(line: str, tokens: Tokens, parts: list[str]) -> list[Tokens]:
         out.append(cut)
         at = start + len(body)
     return out
+
+
+SYNC_LINES = 400  # a file this short is colored at once, not in the back
+MAX_QUEUED = 8
+
+
+def file_lines(f: FileDiff) -> int:
+    return sum(len(h.lines) for h in f.hunks)
+
+
+class Highlighter:
+    """Colors files on a thread of its own, so a big file never holds up
+    a key: the open one first, then the pages next to it. Each result
+    names the file and the hunks it was made from, for the viewer to
+    drop one whose file changed meanwhile."""
+
+    def __init__(self, root: Path | None, wake: Callable[[], None]) -> None:
+        self.root = root
+        self.wake = wake
+        self.lock = threading.Lock()
+        self.more = threading.Condition(self.lock)
+        self.queue: list[tuple[int, FileDiff]] = []  # the first goes next
+        self.done: list[tuple[int, FileDiff, list, Highlight]] = []
+        self.asked: set[tuple[int, int]] = set()  # queued, busy or done
+        self.stopped = False
+        self.thread = threading.Thread(target=self.work, daemon=True)
+        self.thread.start()
+
+    def want(self, items: list[tuple[int, FileDiff]]) -> None:
+        """Color these next, in this order, before what was asked before."""
+        keys = {(fi, id(f)) for fi, f in items}
+        with self.lock:
+            # One being colored or done already is not asked for again.
+            items = [
+                it
+                for it in items
+                if (it[0], id(it[1])) not in self.asked
+                or any(q[0] == it[0] and q[1] is it[1] for q in self.queue)
+            ]
+            rest = [q for q in self.queue if (q[0], id(q[1])) not in keys]
+            self.queue = items + rest
+            self.asked |= {(fi, id(f)) for fi, f in items}
+            # Pages flipped past long ago are not worth coloring now.
+            for fi, f in self.queue[MAX_QUEUED:]:
+                self.asked.discard((fi, id(f)))
+            del self.queue[MAX_QUEUED:]
+            if items:
+                self.more.notify()
+
+    def take(self) -> list[tuple[int, FileDiff, list, Highlight]]:
+        with self.lock:
+            done, self.done = self.done, []
+            self.asked -= {(fi, id(f)) for fi, f, _, _ in done}
+        return done
+
+    def stop(self) -> None:
+        with self.lock:
+            self.stopped = True
+            self.more.notify()
+        self.thread.join(timeout=1)
+
+    def work(self) -> None:
+        while True:
+            with self.lock:
+                while not self.queue and not self.stopped:
+                    self.more.wait()
+                if self.stopped:
+                    return
+                fi, f = self.queue.pop(0)
+            hunks = f.hunks
+            try:
+                hl = highlight_file(f, self.root)
+            except Exception:
+                hl = Highlight({}, {})  # plain text, rather than a dead thread
+            with self.lock:
+                self.done.append((fi, f, hunks, hl))
+            self.wake()

@@ -18,7 +18,13 @@ from .gitio import (
     initial_context,
     run_git,
 )
-from .highlight import Highlight, highlight_file
+from .highlight import (
+    SYNC_LINES,
+    Highlight,
+    Highlighter,
+    file_lines,
+    highlight_file,
+)
 from .model import (
     TRAILER_RE,
     Commit,
@@ -94,6 +100,9 @@ class App(Draw, Notes):
         self.help_top = 0
         self.source = source
         self.watcher: Watcher | None = None
+        # Colors big files in the back while the viewer runs; without it,
+        # as in the tests, every file is colored when first drawn.
+        self.highlighter: Highlighter | None = None
         self.rebuilt = 0.0  # when rows were last rebuilt for the source
         self.root = git_root()
         self.folded: set[str] = set()
@@ -520,9 +529,45 @@ class App(Draw, Notes):
         return True
 
     def highlight(self, fi: int) -> Highlight:
-        if fi not in self.highlights:
-            self.highlights[fi] = highlight_file(self.files[fi], self.root)
-        return self.highlights[fi]
+        """The file's colors; plain for now while a big one is colored in
+        the back."""
+        if fi in self.highlights:
+            return self.highlights[fi]
+        f = self.files[fi]
+        if self.highlighter is None or file_lines(f) <= SYNC_LINES:
+            self.highlights[fi] = highlight_file(f, self.root)
+            return self.highlights[fi]
+        self.highlighter.want([(fi, f)])
+        return Highlight({}, {})
+
+    def poll_highlights(self) -> None:
+        """Take in the colors made in the back, and ask for the pages next
+        to the open one, so moving there finds them colored."""
+        hl = self.highlighter
+        if hl is None:
+            return
+        for fi, f, hunks, colors in hl.take():
+            if (
+                fi < len(self.files)
+                and self.files[fi] is f
+                and f.hunks is hunks
+            ):
+                self.highlights[fi] = colors
+                self.dirty = True
+        if not self.pages:
+            return
+        page = self.current_page()
+        near = []
+        for p in (page, page + 1, page - 1, page + 2):
+            if 0 <= p < len(self.pages) and self.pages[p][0] == "file":
+                fi = self.pages[p][1]
+                f = self.files[fi]
+                if p == page and file_lines(f) <= SYNC_LINES:
+                    continue  # drawing it colors it at once
+                if fi not in self.highlights and f.hunks and not f.loading:
+                    near.append((fi, f))
+        if near:
+            hl.want(near)
 
     def anchor(self, row: Row) -> int:
         if row.file < 0:
@@ -1230,9 +1275,11 @@ class App(Draw, Notes):
             if self.source is not None:
                 self.source.start(self.files, self.term._wake)
             self.start_watch()
+            self.highlighter = Highlighter(self.root, self.term._wake)
             try:
                 self.loop()
             finally:
+                self.highlighter.stop()
                 if self.watcher is not None:
                     self.watcher.stop()
 
@@ -1241,6 +1288,7 @@ class App(Draw, Notes):
         while True:
             self.poll_source()
             self.poll_watch()
+            self.poll_highlights()
             # A held key draws now and then, not once per repeat.
             now = time.monotonic()
             if not self.term.pending() or now - drawn > DRAW_EVERY:
