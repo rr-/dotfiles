@@ -98,12 +98,13 @@ def tracked_dirs(root: Path) -> set[Path]:
     proc = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z"], capture_output=True
     )
-    dirs = {root}
+    found: set[str] = set()
     for name in proc.stdout.split(b"\0"):
-        if name:
-            path = root / os.fsdecode(name)
-            dirs.update(p for p in path.parents if p.is_relative_to(root))
-    return dirs
+        d = os.path.dirname(os.fsdecode(name))
+        while d and d not in found:
+            found.add(d)
+            d = os.path.dirname(d)
+    return {root, *(root / d for d in found)}
 
 
 def stat_key(path: Path) -> tuple[int, int, int] | None:
