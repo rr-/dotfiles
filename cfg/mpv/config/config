@@ -18,4 +18,4 @@ osd-fractions=yes
 osd-status-msg=${playback-time/full} / ${duration} (${percent-pos}%)\nframe: ${estimated-frame-number} / ${estimated-frame-count}
 
 screenshot-format=jpg
-screenshot-template=~/shot-%f-%P
+screenshot-template=~/pix/shot-%f-%P
