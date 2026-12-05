@@ -50,7 +50,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     root_parser.add_argument("phrase", nargs="?")
 
     # first round: parse common options, do not interpret --help
-    ret, remaining_args = root_parser.parse_known_args(args)
+    ret, _ = root_parser.parse_known_args(args)
 
     # try to get the engine
     engine: Optional[BaseEngine] = None
@@ -70,7 +70,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
         engine.decorate_arg_parser(main_parser)
 
     # second round: parse everything, including --help, which raises SystemExit
-    ret = main_parser.parse_args(args + remaining_args)
+    ret = main_parser.parse_args(args)
 
     # if --help was given, interpreting it raised SystemExit above, so at this
     # point --engine is required to carry out with the normal program operation

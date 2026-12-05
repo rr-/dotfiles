@@ -8,6 +8,7 @@ from .reverso import ReversoEngine
 from .sjp import SJPEngine
 from .synonim import SynonimEngine
 from .urban import UrbanEngine
+from .wiktionary import WiktionaryEngine
 from .wordhippo import WordHippoEngine
 
 __all__ = [
@@ -19,5 +20,6 @@ __all__ = [
     "SJPEngine",
     "SynonimEngine",
     "UrbanEngine",
+    "WiktionaryEngine",
     "WordHippoEngine",
 ]
