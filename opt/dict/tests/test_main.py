@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import itertools
 from collections.abc import Iterable
 from typing import IO
 from unittest.mock import patch
@@ -110,15 +111,14 @@ def test_main_interactive_mode(monkeypatch, capsys) -> None:
     assert "tset\n" in capsys.readouterr().out
 
 
-# BaseEngine.__subclasses__() holds weak references: keep the fakes alive
-_FAKE_ENGINES: list[type] = []
+_FAKE_NUMBERS = itertools.count()
 
 
 def _lookup(results: list[str]) -> list[str]:
     """An engine returning results, under a name of its own."""
 
     class FakeEngine(BaseEngine[str]):
-        names = [f"fake-pager-{len(_FAKE_ENGINES)}"]
+        names = [f"fake-pager-{next(_FAKE_NUMBERS)}"]
 
         def lookup_phrase(self, args, phrase):
             return results
@@ -127,7 +127,6 @@ def _lookup(results: list[str]) -> list[str]:
             for result in results:
                 print(result, file=file)
 
-    _FAKE_ENGINES.append(FakeEngine)
     return FakeEngine.names
 
 
@@ -180,8 +179,22 @@ def test_fetch_error_is_one_line(capsys) -> None:
         def lookup_phrase(self, args, phrase):
             raise FetchError("example.com answered 403 Forbidden")
 
-    _FAKE_ENGINES.append(FailingEngine)
     assert main(["-e", "fake-failing", "-N", "word"]) == 1
     captured = capsys.readouterr()
     assert "fake-failing: example.com answered 403 Forbidden" in captured.err
     assert captured.out == ""
+
+
+def test_engine_names_are_unique() -> None:
+    """Two engines can't claim the same name."""
+    with pytest.raises(ValueError, match="'dummy-engine' is taken"):
+
+        class Clash(BaseEngine[str]):
+            names = ["dummy-engine"]
+
+
+def test_every_engine_module_registers() -> None:
+    """Every module in engines/ is imported without being listed."""
+    assert {"jmdict", "edict", "jisho", "sjp", "wikt"} <= set(
+        BaseEngine.registry
+    )

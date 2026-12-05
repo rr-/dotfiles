@@ -1,21 +1,12 @@
-"""Definitions of dictionary engines."""
+"""Dictionary engines: every module here gets imported, and each engine
+in it registers itself with BaseEngine.registry."""
+
+import importlib
+import pkgutil
 
 from .base import BaseEngine
-from .jisho import JishoEngine
-from .jmdict import JMDictEngine
-from .sjp import SJPEngine
-from .synonim import SynonimEngine
-from .urban import UrbanEngine
-from .wiktionary import WiktionaryEngine
-from .wordhippo import WordHippoEngine
 
-__all__ = [
-    "BaseEngine",
-    "JMDictEngine",
-    "JishoEngine",
-    "SJPEngine",
-    "SynonimEngine",
-    "UrbanEngine",
-    "WiktionaryEngine",
-    "WordHippoEngine",
-]
+for _module in pkgutil.iter_modules(__path__):
+    importlib.import_module(f"{__name__}.{_module.name}")
+
+__all__ = ["BaseEngine"]

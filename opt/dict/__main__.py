@@ -34,7 +34,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     root_parser.add_argument(
         "-e",
         "--engine",
-        choices=sum([cls.names for cls in BaseEngine.__subclasses__()], []),
+        choices=sorted(BaseEngine.registry),
         help="engine to use",
     )
     root_parser.add_argument(
@@ -50,11 +50,8 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     ret, _ = root_parser.parse_known_args(args)
 
     # try to get the engine
-    engine: BaseEngine | None = None
-    for cls in BaseEngine.__subclasses__():
-        if ret.engine in cls.names:
-            engine = cls()
-            break
+    engine_class = BaseEngine.registry.get(ret.engine)
+    engine = engine_class() if engine_class else None
 
     # construct a child parser, add engine-specific options if applicable
     main_parser = argparse.ArgumentParser(

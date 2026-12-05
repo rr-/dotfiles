@@ -2,13 +2,27 @@
 
 import argparse
 from collections.abc import Iterable
-from typing import IO
+from typing import IO, Any, ClassVar
 
 
 class BaseEngine[TResult]:
-    """Base dictionary engine."""
+    """Base dictionary engine. Subclasses register themselves under their
+    names, so defining one is all it takes to add an engine."""
 
     names: list[str] = NotImplemented
+    registry: ClassVar[dict[str, type["BaseEngine[Any]"]]] = {}
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if cls.names is NotImplemented:
+            return
+        for name in cls.names:
+            if name in BaseEngine.registry:
+                taken_by = BaseEngine.registry[name].__name__
+                raise ValueError(
+                    f"engine name {name!r} is taken by {taken_by}"
+                )
+            BaseEngine.registry[name] = cls
 
     @property
     def primary_name(self) -> str:
