@@ -42,7 +42,20 @@ class Draw:
         )
 
     def draw(self) -> None:
-        self.width, self.height = self.term.size()
+        size = self.term.size()
+        if (
+            not self.dirty
+            and size == (self.width, self.height)
+            and self.prompt is not None
+            and self.prompt[0] != "file"
+        ):
+            status = self.draw_status()
+            self.term.write(
+                f"\x1b[?2026h\x1b[{self.height};1H{status}\x1b[?2026l"
+            )
+            return
+        self.dirty = False
+        self.width, self.height = size
         # The tree's width walks the whole tree: once a frame.
         tree_w = self.tree_width() if self.tree_visible else 0
         diff_w = self.width - tree_w - 1 if tree_w else self.width
@@ -658,13 +671,16 @@ class Draw:
             text = text or commit.title
         else:
             fi = row.file
-            hunks = [r for r in self.rows if r.kind == "hunk" and r.file == fi]
+            f = self.files[fi]
+            hunks = (
+                0
+                if f.path in self.folded
+                else sum(1 for h in f.hunks if h.header)
+            )
             hunk_no = (
                 row.hunk + 1 if row.kind in ("hunk", "line", "note") else 0
             )
-            where = (
-                f"hunk {hunk_no}/{len(hunks)}  file {fi + 1}/{len(self.files)}"
-            )
+            where = f"hunk {hunk_no}/{hunks}  file {fi + 1}/{len(self.files)}"
             text = text or self.files[fi].label
         if not self.message[0]:
             style = base

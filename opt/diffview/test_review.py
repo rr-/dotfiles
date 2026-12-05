@@ -659,6 +659,19 @@ class AppTests(RepoTest):
             )
         )
 
+    def test_typing_in_a_prompt_redraws_the_status_line(self) -> None:
+        app = self.app()
+        frames: list[str] = []
+        app.term.write = frames.append
+        self.goto_text(app, "new one")
+        self.keys(app, "c", "o", "k")
+        opened, *typed = frames
+        self.assertIn("new one", opened)
+        self.assertNotIn("new one", typed[-1])
+        self.assertIn("comment: ok", ANSI_RE.sub("", typed[-1]))
+        self.keys(app, "esc")
+        self.assertIn("new one", frames[-1])
+
     def test_comment_reply_resolve_approve(self) -> None:
         app = self.app()
         self.goto_text(app, "new one")

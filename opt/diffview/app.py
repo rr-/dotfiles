@@ -99,6 +99,9 @@ class App(Draw, Notes):
         self.show_help = False
         self.alert: tuple[str, list[str]] | None = None  # a box for errors
         self.width, self.height = 80, 24
+        # More than the status line changed since the last frame: typing in
+        # a prompt redraws that line alone.
+        self.dirty = True
         self.wrap_width = 0
         self.base_context = self.context = initial_context(git_args)
         self.full = False
@@ -283,6 +286,7 @@ class App(Draw, Notes):
             self.top = self.span[0] + top
             self.follow()
             self.rebuilt, self.pending_rows = now, False
+            self.dirty = True
 
     def reload(self) -> None:
         self.reload_review()
@@ -871,6 +875,7 @@ class App(Draw, Notes):
         self.message = (text, Style(fg=role(color) if color else None))
 
     def handle(self, key: str) -> None:
+        self.dirty = True
         if self.show_help or self.alert:
             self.help_key(key)
             return
@@ -904,6 +909,7 @@ class App(Draw, Notes):
         self.sync_tree()
 
     def on_mouse(self, ev: Mouse) -> None:
+        self.dirty = True
         before = self.mark()
         self.mouse(ev)
         self.jumped(before, False)
@@ -1087,6 +1093,7 @@ class App(Draw, Notes):
             text, self.prompt_pos = edited
             self.prompt = (kind, text)
             self.picked = 0
+            self.dirty = kind == "file"  # the finder's matches change
         elif key == "enter":
             self.prompt = None
             if kind == "file":
@@ -1231,6 +1238,7 @@ class App(Draw, Notes):
                 drawn = now
             key = self.term.read_key()
             if key is None:
+                self.dirty = True  # a resize, or the source or watcher woke us
                 continue
             try:
                 if isinstance(key, Mouse):
