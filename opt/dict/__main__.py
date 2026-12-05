@@ -45,7 +45,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
         "--no-pager",
         action="store_false",
         dest="use_pager",
-        help="disable pager in interactive mode",
+        help="never page the output",
     )
     root_parser.add_argument("phrase", nargs="?")
 
@@ -89,16 +89,20 @@ def main(args: list[str]) -> None:
         """Look up the phrase and display it in the console."""
         results = list(parsed_args.engine.lookup_phrase(parsed_args, phrase))
 
-        with io.StringIO() as file:
-            if results:
-                parsed_args.engine.print_results(results=results, file=file)
-            else:
-                print(COLOR_ERROR + "no results" + COLOR_RESET, file=file)
+        if not results:
+            print(COLOR_ERROR + "no results" + COLOR_RESET)
+            return
 
-            if parsed_args.use_pager:
-                pager(file.getvalue().rstrip() + "\n")
-            else:
-                print(file.getvalue().rstrip())
+        with io.StringIO() as file:
+            parsed_args.engine.print_results(results=results, file=file)
+            text = file.getvalue().rstrip()
+
+        # like git: page only on a terminal; the pager itself skips output
+        # that fits on one screen
+        if parsed_args.use_pager and sys.stdout.isatty():
+            pager(text + "\n")
+        else:
+            print(text)
 
     if parsed_args.phrase is not None:
         # one-shot

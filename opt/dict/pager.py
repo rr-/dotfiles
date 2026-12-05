@@ -1,6 +1,7 @@
 """Utilities related to terminal output."""
 
 import io
+import os
 import shutil
 import subprocess
 from collections.abc import Iterable
@@ -8,9 +9,19 @@ from typing import IO
 
 
 def pager(text: str) -> None:
-    """Page through text in the terminal by feeding it to another program."""
+    """Page through text in the terminal by feeding it to another program.
+
+    Works like git: $PAGER or less, with LESS=FRX unless LESS is set, so
+    output that fits on one screen is just printed, in colour, and stays
+    on the screen after less quits.
+    """
+    env = {**os.environ}
+    env.setdefault("LESS", "FRX")
     proc = subprocess.Popen(  # pylint: disable=consider-using-with
-        "less -C -r", shell=True, stdin=subprocess.PIPE
+        os.environ.get("PAGER") or "less",
+        shell=True,
+        stdin=subprocess.PIPE,
+        env=env,
     )
 
     if proc.stdin:

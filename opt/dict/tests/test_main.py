@@ -89,7 +89,10 @@ def test_main_without_pager(capsys) -> None:
 
 def test_main_with_pager() -> None:
     """Test the main routine with the pager."""
-    with patch("dict.__main__.pager") as fake_pager:
+    with (
+        patch("sys.stdout.isatty", return_value=True),
+        patch("dict.__main__.pager") as fake_pager,
+    ):
         main(["-e", "dummy-engine", "-p", "test"])
         fake_pager.assert_called_once_with("tset\n")
 
@@ -105,3 +108,58 @@ def test_main_interactive_mode(monkeypatch, capsys) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO("test\n"))
     main(["-e", "dummy-engine", "--no-pager", "-p"])
     assert "tset\n" in capsys.readouterr().out
+
+
+def _lookup(results: list[str]) -> list[str]:
+    """An engine returning results, under a name of its own."""
+
+    class FakeEngine(BaseEngine[str]):
+        names = [f"fake-pager-{len(BaseEngine.__subclasses__())}"]
+
+        def lookup_phrase(self, args, phrase):
+            return results
+
+        def print_results(self, results, file):
+            for result in results:
+                print(result, file=file)
+
+    return FakeEngine.names
+
+
+def test_no_results_never_pages(capsys) -> None:
+    """'no results' is printed directly, even on a terminal."""
+    names = _lookup([])
+    with (
+        patch("sys.stdout.isatty", return_value=True),
+        patch("dict.__main__.pager") as fake_pager,
+    ):
+        main(["-e", names[0], "word"])
+    fake_pager.assert_not_called()
+    assert "no results" in capsys.readouterr().out
+
+
+def test_pipe_never_pages(capsys) -> None:
+    """Output that isn't a terminal is printed, like git."""
+    names = _lookup(["meaning"])
+    with (
+        patch("sys.stdout.isatty", return_value=False),
+        patch("dict.__main__.pager") as fake_pager,
+    ):
+        main(["-e", names[0], "word"])
+    fake_pager.assert_not_called()
+    assert capsys.readouterr().out == "meaning\n"
+
+
+def test_terminal_pages_with_frx() -> None:
+    """On a terminal the pager gets the text, with LESS=FRX by default."""
+    names = _lookup(["meaning"])
+    with (
+        patch("sys.stdout.isatty", return_value=True),
+        patch.dict("os.environ", {}, clear=True),
+        patch("subprocess.Popen") as fake_popen,
+    ):
+        fake_popen.return_value.stdin = None
+        main(["-e", names[0], "word"])
+    command = fake_popen.call_args
+    assert command.args[0] == "less"
+    assert command.kwargs["env"]["LESS"] == "FRX"
