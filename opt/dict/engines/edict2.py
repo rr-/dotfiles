@@ -43,7 +43,7 @@ _RE_TAGS = re.compile(
     % "|".join(PART_OF_SPEECH_CODES + MISCELLANEOUS_CODES + DIALECT_CODES)
 )
 
-DOWNLOAD_URL = "http://ftp.edrdg.org/pub/Nihongo/edict2.gz"
+DOWNLOAD_URL = "https://ftp.edrdg.org/pub/Nihongo/edict2.gz"
 CACHE_PATH = CACHE_DIR / "edict2.txt"
 
 

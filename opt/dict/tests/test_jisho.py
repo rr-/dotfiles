@@ -22,8 +22,10 @@ def test_jisho(data_dir: Path, capsys) -> None:
     ) as fake_get:
         main(["-e", "jisho", "-N", "test"])
 
-    fake_get.assert_called_once_with(
-        "http://jisho.org/api/v1/search/words", {"keyword": "test"}
+    fake_get.assert_called_once()
+    assert fake_get.call_args.args == (
+        "https://jisho.org/api/v1/search/words",
     )
+    assert fake_get.call_args.kwargs["params"] == {"keyword": "test"}
 
     assert capsys.readouterr().out == (data_dir / "jisho_out.txt").read_text()

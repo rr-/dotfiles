@@ -5,10 +5,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import IO, Optional
 
-import requests
-
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 
 
 @dataclass
@@ -35,9 +34,8 @@ class JishoEngine(BaseEngine[JishoResult]):
     def lookup_phrase(
         self, args: argparse.Namespace, phrase: str
     ) -> Iterable[JishoResult]:
-        url = "http://jisho.org/api/v1/search/words"
-        response = requests.get(url, {"keyword": phrase})
-        response.raise_for_status()
+        url = "https://jisho.org/api/v1/search/words"
+        response = get(url, {"keyword": phrase})
         content = response.json()
 
         for entry in content["data"]:

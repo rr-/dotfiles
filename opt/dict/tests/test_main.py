@@ -110,11 +110,15 @@ def test_main_interactive_mode(monkeypatch, capsys) -> None:
     assert "tset\n" in capsys.readouterr().out
 
 
+# BaseEngine.__subclasses__() holds weak references: keep the fakes alive
+_FAKE_ENGINES: list[type] = []
+
+
 def _lookup(results: list[str]) -> list[str]:
     """An engine returning results, under a name of its own."""
 
     class FakeEngine(BaseEngine[str]):
-        names = [f"fake-pager-{len(BaseEngine.__subclasses__())}"]
+        names = [f"fake-pager-{len(_FAKE_ENGINES)}"]
 
         def lookup_phrase(self, args, phrase):
             return results
@@ -123,6 +127,7 @@ def _lookup(results: list[str]) -> list[str]:
             for result in results:
                 print(result, file=file)
 
+    _FAKE_ENGINES.append(FakeEngine)
     return FakeEngine.names
 
 
@@ -163,3 +168,20 @@ def test_terminal_pages_with_frx() -> None:
     command = fake_popen.call_args
     assert command.args[0] == "less"
     assert command.kwargs["env"]["LESS"] == "FRX"
+
+
+def test_fetch_error_is_one_line(capsys) -> None:
+    """Network trouble prints one red line on stderr and exits with 1."""
+    from dict.http import FetchError
+
+    class FailingEngine(BaseEngine[str]):
+        names = ["fake-failing"]
+
+        def lookup_phrase(self, args, phrase):
+            raise FetchError("example.com answered 403 Forbidden")
+
+    _FAKE_ENGINES.append(FailingEngine)
+    assert main(["-e", "fake-failing", "-N", "word"]) == 1
+    captured = capsys.readouterr()
+    assert "fake-failing: example.com answered 403 Forbidden" in captured.err
+    assert captured.out == ""

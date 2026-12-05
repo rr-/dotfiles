@@ -18,7 +18,7 @@ from dict.engines.base import BaseEngine
 from dict.http import download
 from dict.paths import CACHE_DIR
 
-DOWNLOAD_URL = "http://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz"
+DOWNLOAD_URL = "https://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz"
 XML_CACHE_PATH = CACHE_DIR / "jmdict.xml"
 INDEX_CACHE_PATH = CACHE_DIR / "jmdict.jsonl"
 

@@ -6,11 +6,11 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import IO
-
-import requests
+from urllib.parse import quote
 
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 from dict.text import strip_html, wrap_long_text
 
 API_URL = "https://en.wiktionary.org/api/rest_v1/page/definition/{}"
@@ -45,14 +45,13 @@ def _plain(text: str) -> str:
 
 def _fetch(phrase: str) -> dict | None:
     for title in dict.fromkeys([phrase, phrase.lower()]):
-        response = requests.get(
-            API_URL.format(requests.utils.quote(title, safe="")),
+        response = get(
+            API_URL.format(quote(title, safe="")),
             headers=HEADERS,
-            timeout=30,
+            allow_404=True,
         )
         if response.status_code == 404:
             continue
-        response.raise_for_status()
         return response.json()
     return None
 

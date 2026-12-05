@@ -21,8 +21,9 @@ def test_reverso(data_dir: Path, capsys) -> None:
     fake_get.assert_called_once()
 
     assert fake_get.mock_calls[0].args[0] == (
-        "http://context.reverso.net/translation/polish-english/ridiculous?d=1"
+        "https://context.reverso.net/translation/polish-english/ridiculous"
     )
+    assert fake_get.call_args.kwargs["params"] == {"d": 1}
 
     assert (
         capsys.readouterr().out == (data_dir / "reverso_out.txt").read_text()

@@ -6,16 +6,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import IO, Optional
 
-import requests
 from bs4 import BeautifulSoup
 
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 from dict.pager import print_in_columns
-
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64; rv:10.0) Gecko/20100101 Firefox/10.0"
-)
 
 
 @dataclass
@@ -31,25 +27,14 @@ class SynonimEngine(BaseEngine[SynonimResult]):
 
     names = ["synonim"]
 
-    def __init__(self) -> None:
-        """Initialize self."""
-        self.session = requests.Session()
-        self.session.headers.update(
-            {
-                "User-Agent": USER_AGENT,
-            }
-        )
-        super().__init__()
-
     def lookup_phrase(
         self, args: argparse.Namespace, phrase: str
     ) -> Iterable[SynonimResult]:
         url = f"https://synonim.net/synonim/{urllib.parse.quote(phrase)}"
 
-        response = self.session.get(url)
+        response = get(url, allow_404=True)
         if response.status_code == 404:
             return
-        response.raise_for_status()
         content = response.text
 
         soup = BeautifulSoup(content, "html.parser")

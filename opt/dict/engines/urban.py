@@ -5,10 +5,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import IO
 
-import requests
-
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 from dict.text import wrap_long_text
 
 DEFAULT_MAX_DEFINITIONS = 3
@@ -32,9 +31,8 @@ class UrbanEngine(BaseEngine[UrbanResult]):
     def lookup_phrase(
         self, args: argparse.Namespace, phrase: str
     ) -> Iterable[UrbanResult]:
-        url = "http://api.urbandictionary.com/v0/define"
-        response = requests.get(url, {"term": phrase})
-        response.raise_for_status()
+        url = "https://api.urbandictionary.com/v0/define"
+        response = get(url, {"term": phrase})
         content = response.json()
 
         # Votes come back as zeros since the site hid them; the sort is

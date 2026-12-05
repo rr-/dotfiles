@@ -48,13 +48,11 @@ def test_synonim(
             text=(data_dir / f"{test_file_prefix}_in.html").read_text(),
         ),
     )
-    with patch(
-        "requests.Session",
-        return_value=Mock(get=fake_get),
-    ):
+    with patch("requests.get", fake_get):
         main(["-e", "synonim", "-N", test_phrase])
 
-        fake_get.assert_called_once_with(expected_url)
+        fake_get.assert_called_once()
+        assert fake_get.call_args.args == (expected_url,)
 
     assert (
         capsys.readouterr().out

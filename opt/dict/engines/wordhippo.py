@@ -7,20 +7,17 @@ from enum import IntEnum
 from typing import IO, Optional
 from urllib.parse import quote
 
-import requests
 from bs4 import BeautifulSoup
 
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 from dict.pager import print_in_columns
 
 MEANINGS_URL = (
     "https://www.wordhippo.com/what-is/the-meaning-of-the-word/{}.html"
 )
 SYNONYMS_URL = "https://www.wordhippo.com/what-is/another-word-for/{}.html"
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64; rv:10.0) Gecko/20100101 Firefox/10.0"
-)
 
 
 class WordHippoLookupMode(IntEnum):
@@ -143,8 +140,7 @@ class WordHippoEngine(BaseEngine[BaseWordHippoResult]):
         :return: a generator of synonyms
         """
         url = SYNONYMS_URL.format(quote(phrase))
-        response = requests.get(url, headers={"User-Agent": USER_AGENT})
-        response.raise_for_status()
+        response = get(url)
         soup = BeautifulSoup(response.text, "html.parser")
         for word_desc_node in soup.select("div.tabdesc"):
             word_type_node = word_desc_node.find_previous_sibling()
@@ -172,8 +168,7 @@ class WordHippoEngine(BaseEngine[BaseWordHippoResult]):
         :return: a generator of meanings
         """
         url = MEANINGS_URL.format(quote(phrase))
-        response = requests.get(url, headers={"User-Agent": USER_AGENT})
-        response.raise_for_status()
+        response = get(url)
         soup = BeautifulSoup(response.text, "html.parser")
         for word_type_node in soup.select("div.defv2wordtype"):
             next_sib = word_type_node.find_next_sibling()

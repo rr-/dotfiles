@@ -6,17 +6,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import IO
 
-import requests
 from bs4 import BeautifulSoup
 
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 from dict.text import expand_sgml, strip_html
 
-BASE_URL = "http://context.reverso.net/translation"
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64; rv:10.0) Gecko/20100101 Firefox/10.0"
-)
+BASE_URL = "https://context.reverso.net/translation"
 LANG_MAP = {
     "ar": "arabic",
     "de": "german",
@@ -91,15 +88,12 @@ class ReversoEngine(BaseEngine[ReversoResult]):
 
         url = (
             f"{BASE_URL}/{src_language}-{dst_language}/"
-            f"{urllib.parse.quote(phrase)}?d={conjugate:d}"
+            f"{urllib.parse.quote(phrase)}"
         )
 
-        response = requests.get(
-            url, {"d": int(conjugate)}, headers={"User-Agent": USER_AGENT}
-        )
+        response = get(url, {"d": int(conjugate)}, allow_404=True)
         if response.status_code == 404:
             return
-        response.raise_for_status()
         content = response.text
 
         soup = BeautifulSoup(content, "html.parser")

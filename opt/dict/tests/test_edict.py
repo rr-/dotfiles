@@ -83,9 +83,11 @@ def test_edict2(tmp_path: Path, data_dir: Path, capsys) -> None:
     ):
         main(["-e", "edict", "-N", "憂鬱"])
 
-    fake_get.assert_called_once_with(
-        "http://ftp.edrdg.org/pub/Nihongo/edict2.gz", stream=True
+    fake_get.assert_called_once()
+    assert fake_get.call_args.args == (
+        "https://ftp.edrdg.org/pub/Nihongo/edict2.gz",
     )
+    assert fake_get.call_args.kwargs["stream"] is True
 
     assert capsys.readouterr().out == (data_dir / "edict2_out.txt").read_text()
 

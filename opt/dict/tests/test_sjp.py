@@ -11,8 +11,8 @@ from dict.__main__ import main
 @pytest.mark.parametrize(
     "test_file_prefix,test_phrase,expected_url",
     [
-        ("sjp_valid", "test", "http://sjp.pl/test"),
-        ("sjp_invalid", "wymyśleć", "http://sjp.pl/wymy%C5%9Ble%C4%87"),
+        ("sjp_valid", "test", "https://sjp.pl/test"),
+        ("sjp_invalid", "wymyśleć", "https://sjp.pl/wymy%C5%9Ble%C4%87"),
     ],
 )
 def test_sjp(
@@ -32,7 +32,8 @@ def test_sjp(
     ) as fake_get:
         main(["-e", "sjp", "-N", test_phrase])
 
-    fake_get.assert_called_once_with(expected_url)
+    fake_get.assert_called_once()
+    assert fake_get.call_args.args == (expected_url,)
 
     assert (
         capsys.readouterr().out

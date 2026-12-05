@@ -22,9 +22,11 @@ def test_urban(data_dir: Path, capsys) -> None:
     ) as fake_get:
         main(["-e", "urban", "-N", "sizzle"])
 
-    fake_get.assert_called_once_with(
-        "http://api.urbandictionary.com/v0/define", {"term": "sizzle"}
+    fake_get.assert_called_once()
+    assert fake_get.call_args.args == (
+        "https://api.urbandictionary.com/v0/define",
     )
+    assert fake_get.call_args.kwargs["params"] == {"term": "sizzle"}
 
     assert capsys.readouterr().out == (data_dir / "urban_out.txt").read_text()
 

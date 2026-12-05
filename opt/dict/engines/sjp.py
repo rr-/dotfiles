@@ -7,11 +7,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import IO
 
-import requests
 from bs4 import BeautifulSoup, Tag
 
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
+from dict.http import get
 from dict.text import expand_sgml, strip_html
 
 
@@ -35,9 +35,8 @@ class SJPEngine(BaseEngine[SJPResult]):
     def lookup_phrase(
         self, args: argparse.Namespace, phrase: str
     ) -> Iterable[SJPResult]:
-        url = f"http://sjp.pl/{urllib.parse.quote(phrase)}"
-        response = requests.get(url)
-        response.raise_for_status()
+        url = f"https://sjp.pl/{urllib.parse.quote(phrase)}"
+        response = get(url)
         content = response.text
 
         soup = BeautifulSoup(content, "html.parser")

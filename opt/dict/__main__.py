@@ -7,6 +7,7 @@ from typing import Optional
 
 from dict.colors import COLOR_ERROR, COLOR_PROMPT, COLOR_RESET
 from dict.engines import BaseEngine
+from dict.http import FetchError
 from dict.pager import pager
 
 
@@ -81,20 +82,28 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     return ret
 
 
-def main(args: list[str]) -> None:
-    """Main script routine."""
+def main(args: list[str]) -> int:
+    """Main script routine; returns the exit code."""
     parsed_args = parse_args(args)
+    engine = parsed_args.engine
 
-    def work(phrase: str) -> None:
-        """Look up the phrase and display it in the console."""
-        results = list(parsed_args.engine.lookup_phrase(parsed_args, phrase))
+    def work(phrase: str) -> bool:
+        """Look up the phrase and display it; False if the lookup failed."""
+        try:
+            results = list(engine.lookup_phrase(parsed_args, phrase))
+        except FetchError as error:
+            print(
+                f"{COLOR_ERROR}{engine.primary_name}: {error}{COLOR_RESET}",
+                file=sys.stderr,
+            )
+            return False
 
         if not results:
             print(COLOR_ERROR + "no results" + COLOR_RESET)
-            return
+            return True
 
         with io.StringIO() as file:
-            parsed_args.engine.print_results(results=results, file=file)
+            engine.print_results(results=results, file=file)
             text = file.getvalue().rstrip()
 
         # like git: page only on a terminal; the pager itself skips output
@@ -103,24 +112,23 @@ def main(args: list[str]) -> None:
             pager(text + "\n")
         else:
             print(text)
+        return True
 
     if parsed_args.phrase is not None:
         # one-shot
-        work(parsed_args.phrase)
-    else:
-        # interactive prompt
-        while True:
-            try:
-                phrase = input(
-                    f"{COLOR_PROMPT}"
-                    f"{parsed_args.engine.primary_name}>"
-                    f"{COLOR_RESET} "
-                )
-            except (EOFError, KeyboardInterrupt):
-                break
+        return 0 if work(parsed_args.phrase) else 1
 
-            work(phrase)
+    # interactive prompt
+    while True:
+        try:
+            phrase = input(
+                f"{COLOR_PROMPT}{engine.primary_name}>{COLOR_RESET} "
+            )
+        except (EOFError, KeyboardInterrupt):
+            break
+        work(phrase)
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
