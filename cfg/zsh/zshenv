@@ -183,7 +183,6 @@ alias ajaen='atl ja en'
 
 alias pyup='pip install --user --upgrade --no-deps .'
 
-alias reverso='dict -e reverso'
 alias urban='dict -e urban'
 alias sjp='dict -e sjp'
 alias jisho='dict -e jisho'
