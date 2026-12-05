@@ -1,7 +1,9 @@
-"""Add the user's new review.jsonl records to each prompt as context.
+"""Add the user's new git review records to each prompt as context.
 
 Wire it to UserPromptSubmit. When the session works in a git repository
-whose common dir holds review.jsonl, every record by the user (comments
+whose common dir holds review.jsonl, or whose review.store (or
+GIT_REVIEW_STORE) names a command keeping the records (see `git review
+--help`), every record by the user (comments
 by "me" and whole-commit approvals) that neither this hook nor a running
 review-wait.sh waiter has seen goes in as context. Like the waiter, it
 remembers records by content in a seen file, one per session; the first
@@ -28,19 +30,58 @@ def state_dir() -> Path:
     return Path(base) / "claude-hooks" / "review-inbox"
 
 
-def review_file(cwd: str) -> Path | None:
+def git(cwd: str, *args: str) -> str | None:
     try:
-        common = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=True,
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def review_file(cwd: str) -> Path | None:
+    common = git(
+        cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    )
+    if common is None:
+        return None
     path = Path(common) / "review.jsonl"
     return path if path.is_file() else None
+
+
+def store_command(cwd: str) -> str:
+    """The review store's command, as git review selects it, or ""."""
+    if (env := os.environ.get("GIT_REVIEW_STORE")) is not None:
+        return env.strip()
+    return git(cwd, "config", "--get", "review.store") or ""
+
+
+def store_lines(cwd: str, command: str) -> set[str] | None:
+    """The records a review store command loads, None when it fails."""
+    common = git(
+        cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    )
+    if common is None:
+        return None
+    context = {
+        "git_dir": common,
+        "worktree": git(cwd, "rev-parse", "--show-toplevel"),
+        "branch": git(cwd, "symbolic-ref", "--short", "-q", "HEAD") or None,
+    }
+    try:
+        proc = subprocess.run(
+            ["sh", "-c", command + ' "$@"', "git-review-store", "load"]
+            + [json.dumps(context)],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode:
+        return None
+    return {line for line in proc.stdout.splitlines() if line}
 
 
 def read_lines(path: Path) -> set[str]:
@@ -102,13 +143,22 @@ def clean_stale(directory: Path, now: float) -> None:
 def main() -> None:
     payload = json.load(sys.stdin)
     session = re.sub(r"[^A-Za-z0-9_-]", "", payload.get("session_id", ""))
-    review = review_file(payload.get("cwd") or os.getcwd())
-    if not session or not review:
+    cwd = payload.get("cwd") or os.getcwd()
+    if not session:
+        return
+    command = store_command(cwd)
+    review: Path | str | None
+    if command:
+        lines = store_lines(cwd, command)
+        review = f"the review store `{command}`"
+    else:
+        review = review_file(cwd)
+        lines = read_lines(review) if review else None
+    if lines is None or review is None:
         return
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
     seen_file = directory / f"{session}.seen"
-    lines = read_lines(review)
     first = not seen_file.exists()
     seen = read_lines(seen_file)
     new = lines - seen
@@ -116,7 +166,8 @@ def main() -> None:
     clean_stale(directory, time.time())
     if first:
         return
-    new -= waiter_seen(review)
+    if isinstance(review, Path):
+        new -= waiter_seen(review)
     records = sorted(
         (line for line in new if by_user(line)),
         key=lambda line: json.loads(line).get("created", ""),
@@ -128,7 +179,12 @@ def main() -> None:
         record = json.dumps(json.loads(line), ensure_ascii=False)
         entry = "\n" + record[:RECORD_LIMIT]
         if len(context) + len(entry) > CONTEXT_LIMIT:
-            context += f"\n({len(records) - shown} more; read the file)"
+            where = (
+                "read the file"
+                if isinstance(review, Path)
+                else "git review list"
+            )
+            context += f"\n({len(records) - shown} more; {where})"
             break
         context += entry
     json.dump(

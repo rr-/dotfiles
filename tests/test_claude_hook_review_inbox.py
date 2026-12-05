@@ -38,6 +38,7 @@ class ReviewInboxTests(unittest.TestCase):
         )
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop("GIT_REVIEW_STORE", None)
         self.repo = self.root / "repo"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         self.review = self.repo / ".git" / "review.jsonl"
@@ -87,6 +88,23 @@ class ReviewInboxTests(unittest.TestCase):
         self.assertIn("Add x", self.prompt())
         self.add(COMMENT)
         self.assertEqual(self.prompt(), "")
+
+    def test_a_configured_store_command_is_read(self) -> None:
+        records = self.root / "elsewhere.jsonl"
+        records.write_text("")
+        command = f'f() {{ [ "$1" = load ] && cat {records}; }}; f'
+        subprocess.run(
+            ["git", "-C", str(self.repo), "config", "review.store", command],
+            check=True,
+        )
+        self.add(COMMENT)  # the file is no longer the store
+        self.prompt()
+        self.add(APPROVAL)
+        self.assertEqual(self.prompt(), "")
+        records.write_text(json.dumps(COMMENT) + "\n")
+        context = self.prompt()
+        self.assertIn('"why?"', context)
+        self.assertIn("review store", context)
 
     def test_sessions_have_their_own_seen_file(self) -> None:
         self.prompt("s1")
