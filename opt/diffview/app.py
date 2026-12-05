@@ -48,6 +48,22 @@ DRAW_EVERY = 0.05  # seconds between frames while keys come faster
 JUMP_KEYS = set("gg G home end n N ]n [n ]] [[ } {".split())
 
 
+def max_line_number(files: list[FileDiff]) -> int:
+    """The biggest line number of the diffs. Numbers grow down a hunk, so
+    each side's last one is its biggest."""
+    most = 1
+    for f in files:
+        for h in f.hunks:
+            old = new = None
+            for line in reversed(h.lines):
+                old = old if old is not None else line.old
+                new = new if new is not None else line.new
+                if old is not None and new is not None:
+                    break
+            most = max(most, old or 0, new or 0)
+    return most
+
+
 class App(Draw, Notes):
     def __init__(
         self,
@@ -170,19 +186,11 @@ class App(Draw, Notes):
         self.commit_page: dict[int, int] = {}
         shown = -1
 
-        width = max(
-            (
-                len(str(n))
-                for f in self.files
-                for h in f.hunks
-                for line in h.lines
-                for n in (line.old, line.new)
-                if n is not None
-            ),
-            default=1,
-        )
-        self.num_width = max(width, 3)
+        self.num_width = max(3, len(str(max_line_number(self.files))))
         self.place_threads()
+        noted_lines: dict[int, set[tuple[int, int]]] = {}
+        for fi, hi, li in self.at_line:
+            noted_lines.setdefault(fi, set()).add((hi, li))
 
         def add_page(kind: str, index: int, rows: list[Row]) -> int:
             page = len(self.pages)
@@ -206,12 +214,14 @@ class App(Draw, Notes):
             rows = [Row("file", fi), *self.file_notes(fi)]
             if f.path not in self.folded:
                 rows += [Row("meta", fi, text=m) for m in f.meta]
+                noted = noted_lines.get(fi, ())
                 for hi, hunk in enumerate(f.hunks):
                     if hunk.header:
                         rows.append(Row("hunk", fi, hi))
                     for li in range(len(hunk.lines)):
                         rows.append(Row("line", fi, hi, li))
-                        rows += self.line_notes(fi, hi, li)
+                        if (hi, li) in noted:
+                            rows += self.line_notes(fi, hi, li)
             self.file_page[fi] = add_page("file", fi, rows)
         add_commits(len(self.commits) - 1)
 

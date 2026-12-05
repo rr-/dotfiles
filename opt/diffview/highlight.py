@@ -2,6 +2,7 @@
 
 import dataclasses as dc
 import difflib
+import functools
 import re
 from pathlib import Path
 
@@ -146,9 +147,11 @@ MARKDOWN = get_lexer_by_name("markdown", **LEXER_OPTIONS)
 type Tokens = list[tuple[_TokenType, str]]
 
 
+@functools.lru_cache(maxsize=4096)
 def markdown_lines(text: str) -> list[Tokens]:
     """The tokens of each line of a comment, read as one Markdown text, so a
-    fenced block takes its language's colors."""
+    fenced block takes its language's colors. Kept, as every rebuild of
+    the rows asks again; the lists are not to be changed."""
     lines = text.split("\n")
     return split_token_lines(list(MARKDOWN.get_tokens(text)), len(lines))
 

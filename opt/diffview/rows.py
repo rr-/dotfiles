@@ -3,7 +3,7 @@
 import dataclasses as dc
 
 
-@dc.dataclass
+@dc.dataclass(slots=True)
 class Row:
     kind: str  # "file", "meta", "hunk", "line", "commit" or "note"
     file: int
