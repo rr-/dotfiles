@@ -369,6 +369,14 @@ class SessionTests(RepoTest):
         self.assertEqual(s.toggle_verdict(0, "changes requested"), "")
         self.assertEqual(s.verdict(0), "")
 
+    def test_verdicts_follow_records_written_elsewhere(self) -> None:
+        s = self.session()
+        self.assertEqual((s.verdict(0), s.file_verdict(0)), ("", ""))
+        other = Review(self.repo / ".git/review.jsonl")
+        other.approve("Add two lines", True, digests=s.digests(0))
+        self.store.load()
+        self.assertEqual((s.verdict(0), s.file_verdict(0)), ("approved",) * 2)
+
     def test_threads_of_other_branches_are_elsewhere(self) -> None:
         self.store.branch = "other"
         s = self.session()

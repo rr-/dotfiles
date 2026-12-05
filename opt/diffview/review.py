@@ -106,10 +106,14 @@ class Review:
         self.path = self.backend.path  # None for a command store
         self.where = self.backend.where
         self.branch = branch  # new threads are about this branch only
+        # Counts each change to the records, so what is worked out from
+        # them can tell when to work it out again.
+        self.generation = 0
         self.load()
 
     def load(self) -> None:
         lines = self.backend.lines()  # a store that fails keeps what was
+        self.generation += 1
         self.comments: dict[str, dict] = {}
         self.approvals: dict[str, bool] = {}
         self.changes: dict[str, bool] = {}
@@ -164,6 +168,7 @@ class Review:
 
     def append(self, rec: dict) -> None:
         self.backend.append(rec)
+        self.generation += 1
         self.apply(rec)
 
     def add(self, author: str, text: str, **fields) -> str:

@@ -30,6 +30,11 @@ class Session:
         self.unit_files: dict[int, list[int]] = {}
         for fi, f in enumerate(files):
             self.unit_files.setdefault(f.commit, []).append(fi)
+        # Verdicts as worked out for the store's generation: the tree asks
+        # for them on every frame, and a commit's walks its files.
+        self.seen_generation = -1
+        self.verdicts: dict[int, str] = {}
+        self.file_verdicts: dict[int, str] = {}
         self.place()
 
     # units
@@ -137,6 +142,16 @@ class Session:
 
     # verdicts
 
+    def fresh(self) -> None:
+        if self.seen_generation != self.store.generation:
+            self.forget()
+            self.seen_generation = self.store.generation
+
+    def forget(self) -> None:
+        """Work the verdicts out again, as after a file finished loading."""
+        self.verdicts.clear()
+        self.file_verdicts.clear()
+
     def digests(self, ci: int) -> dict[str, str] | None:
         """The digest of each file of the unit, or None while one is
         still loading."""
@@ -151,7 +166,15 @@ class Session:
     def verdict(self, ci: int | None) -> str:
         """The unit's verdict; one approved as a whole holds while every
         file still is."""
-        if ci is None or not self.has_key(ci):
+        if ci is None:
+            return ""
+        self.fresh()
+        if (verdict := self.verdicts.get(ci)) is None:
+            verdict = self.verdicts[ci] = self.work_out_verdict(ci)
+        return verdict
+
+    def work_out_verdict(self, ci: int) -> str:
+        if not self.has_key(ci):
             return ""
         key = self.unit_key(ci)
         verdict = self.store.verdict(key)
@@ -184,6 +207,12 @@ class Session:
         )
 
     def file_verdict(self, fi: int) -> str:
+        self.fresh()
+        if (verdict := self.file_verdicts.get(fi)) is None:
+            verdict = self.file_verdicts[fi] = self.work_out_file_verdict(fi)
+        return verdict
+
+    def work_out_file_verdict(self, fi: int) -> str:
         ci = self.files[fi].commit
         if not self.has_key(ci):
             return ""

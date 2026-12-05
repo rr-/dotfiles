@@ -269,6 +269,8 @@ class App(Draw, Notes):
         filled = source.take()
         for fi in filled:
             self.highlights.pop(fi, None)
+        if filled and self.session is not None:
+            self.session.forget()  # their digests are known now
         self.pending_rows = getattr(self, "pending_rows", False) or filled
         now = time.monotonic()
         if self.pending_rows and (
