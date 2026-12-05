@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pygments.lexer import Lexer
 from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
-from pygments.token import _TokenType
+from pygments.token import Token, _TokenType
 from pygments.util import ClassNotFound
 
 from .model import FileDiff
@@ -140,3 +140,44 @@ def highlight_file(f: FileDiff, root: Path | None) -> Highlight:
                     emph[hi, a], emph[hi, b] = ranges
             i = k
     return Highlight(tokens, emph)
+
+
+MARKDOWN = get_lexer_by_name("markdown", **LEXER_OPTIONS)
+type Tokens = list[tuple[_TokenType, str]]
+
+
+def markdown_lines(text: str) -> list[Tokens]:
+    """The tokens of each line of a comment, read as one Markdown text, so a
+    fenced block takes its language's colors."""
+    lines = text.split("\n")
+    return split_token_lines(list(MARKDOWN.get_tokens(text)), len(lines))
+
+
+def wrap_tokens(line: str, tokens: Tokens, parts: list[str]) -> list[Tokens]:
+    """Cut a line's tokens to the parts that wrap made of it. Wrap drops the
+    spaces where it breaks and indents the parts after the first; a part it
+    changed in another way keeps no tokens."""
+    owner: list[_TokenType] = []
+    for ttype, value in tokens:
+        owner += [ttype] * len(value)
+    out: list[Tokens] = []
+    at = 0
+    for part in parts:
+        body = part.lstrip(" ") if out else part
+        start = line.find(body, at) if body else -1
+        if start < 0 or len(owner) < start + len(body):
+            out.append([])
+            continue
+        cut: Tokens = (
+            []
+            if body is part
+            else [(Token.Text, part[: len(part) - len(body)])]
+        )
+        for k, ch in enumerate(body, start):
+            if cut and cut[-1][0] is owner[k]:
+                cut[-1] = (owner[k], cut[-1][1] + ch)
+            else:
+                cut.append((owner[k], ch))
+        out.append(cut)
+        at = start + len(body)
+    return out

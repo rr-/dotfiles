@@ -30,6 +30,7 @@ class Style(NamedTuple):
     bg: Color = None
     bold: bool = False
     rev: bool = False
+    italic: bool = False
 
 
 PLAIN = Style()
@@ -149,6 +150,8 @@ def sgr(style: Style) -> str:
     parts = ["0"]
     if style.bold:
         parts.append("1")
+    if style.italic:
+        parts.append("3")
     if style.rev:
         parts.append("7")
     parts.append(color_sgr(style.fg, 30))
@@ -192,6 +195,27 @@ TOKEN_ROLES: dict[_TokenType, str | None] = {
     Generic.Deleted: "keyword",
     Error: "keyword",
 }
+
+
+# Markdown's emphasis has no color of its own: it reads as its text does.
+TOKEN_ATTRS: dict[_TokenType, dict[str, bool]] = {
+    Generic.Emph: {"italic": True},
+    Generic.Strong: {"bold": True},
+    Generic.Heading: {"bold": True},
+    Generic.Subheading: {"bold": True},
+}
+
+
+def token_style(ttype: _TokenType, base: Style) -> Style:
+    """base with the token's color and its bold or italic."""
+    color = token_color(ttype)
+    if color is not None:
+        base = base._replace(fg=color)
+    while ttype is not None:
+        if ttype in TOKEN_ATTRS:
+            return base._replace(**TOKEN_ATTRS[ttype])
+        ttype = ttype.parent
+    return base
 
 
 @cache

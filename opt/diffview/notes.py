@@ -7,12 +7,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from .highlight import markdown_lines, wrap_tokens
 from .model import relative_date, wrap
 from .review import Review, can_anchor, make_anchor
 from .rows import Row
 from .session import Session
 from .term import LineBuf, Mouse
-from .theme import VERDICT_CHIP, VERDICT_MARK, Style, role
+from .theme import VERDICT_CHIP, VERDICT_MARK, Style, role, token_style
 
 NOTE_PROMPTS = {"comment": "comment: ", "reply": "reply: "}
 DOUBLE_CLICK = 0.5
@@ -71,9 +72,19 @@ class Notes:
         width = max(20, room)
         rows: list[Row] = []
 
-        def add(tone: str, text: str, cid: str) -> None:
+        def add(tone: str, text: str, cid: str, tokens=None) -> None:
             rows.append(
-                Row("note", fi, hi, li, text, tone, note=cid, thread=rid)
+                Row(
+                    "note",
+                    fi,
+                    hi,
+                    li,
+                    text,
+                    tone,
+                    note=cid,
+                    thread=rid,
+                    tokens=tokens or [],
+                )
             )
 
         for c in [root, *self.review.replies(rid)]:
@@ -84,9 +95,11 @@ class Notes:
                     where += f":{root.get('line')}"
                 text = str(root.get("line_text", "")).strip()
                 add("where", f"was on {where}: {text}", rid)
-            for para in str(c.get("text", "")).split("\n"):
-                for part in wrap(para, width):
-                    add("body", part, c["id"])
+            text = str(c.get("text", ""))
+            for para, tokens in zip(text.split("\n"), markdown_lines(text)):
+                parts = wrap(para, width)
+                for part, cut in zip(parts, wrap_tokens(para, tokens, parts)):
+                    add("body", part, c["id"], cut)
         return rows
 
     # where the cursor is
@@ -458,8 +471,11 @@ class Notes:
                 buf.add(f"  #{row.thread}", faint)
         elif row.tone == "where":
             buf.add(row.text, faint)
-        else:
+        elif resolved or not row.tokens:
             buf.add(row.text, base)
+        else:
+            for ttype, value in row.tokens:
+                buf.add(value, token_style(ttype, base))
         buf.fill(Style(bg=bg))
 
     # mouse

@@ -12,16 +12,20 @@ import threading
 import unittest
 from pathlib import Path
 
+from pygments.token import Generic, Keyword, String, Token
+
 from diffview.app import App
 from diffview.cli import branch_list, branch_review
 from diffview.finder import rank
 from diffview.gitio import branch_diff_args, log_args, run_git
+from diffview.highlight import markdown_lines, wrap_tokens
 from diffview.model import ANSI_RE, parse_diff
 from diffview.prompt import edit_line
 from diffview.review import Review, make_anchor, place
 from diffview.session import Session
 from diffview.sources import TreeSource
 from diffview.term import Mouse
+from diffview.theme import Style, sgr, token_style
 from diffview.tree import walk_tree
 from diffview.watch import Watcher
 
@@ -1198,6 +1202,33 @@ class AppTests(RepoTest):
         app.mouse(Mouse(64, 2, 3, True))
         app.mouse(Mouse(0, 2, 3, True))
         app.draw()
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_comment_is_read_as_markdown(self):
+        lines = markdown_lines("Use `foo()` *here*.\n```c\nint x;\n```")
+        styles = {value: ttype for ttype, value in lines[0]}
+        self.assertIn(Generic.Emph, styles["*here*"].split())
+        self.assertIn(String.Backtick, styles["`foo()`"].split())
+        self.assertIn(Keyword.Type, [t for t, v in lines[2] if v == "int"])
+
+    def test_wrapped_parts_keep_their_tokens(self):
+        line = "- one **two** three four"
+        parts = ["- one **two**", "  three four"]
+        cuts = wrap_tokens(line, markdown_lines(line)[0], parts)
+        self.assertEqual(["".join(v for _, v in c) for c in cuts], parts)
+        self.assertIn(
+            Generic.Strong, [t for t, v in cuts[0] if v == "**two**"]
+        )
+
+    def test_changed_part_keeps_no_tokens(self):
+        cuts = wrap_tokens("a\tb", [(Token.Text, "a\tb")], ["a b"])
+        self.assertEqual(cuts, [[]])
+
+    def test_emphasis_turns_italic_and_bold(self):
+        self.assertTrue(token_style(Generic.Emph, Style()).italic)
+        self.assertTrue(token_style(Generic.Strong, Style()).bold)
+        self.assertIn(";3;", sgr(Style(italic=True)) + ";")
 
 
 if __name__ == "__main__":

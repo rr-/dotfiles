@@ -15,7 +15,7 @@ from .theme import (
     Style,
     role,
     sgr,
-    token_color,
+    token_style,
 )
 from .tree import Node, tree_guides
 
@@ -584,10 +584,8 @@ class Draw:
         hl = self.highlight(row.file)
         pos = 0
         for ttype, value in hl.tokens.get((row.hunk, row.line), []):
-            color = token_color(ttype)
-            if color is not None:
-                for k in range(pos, min(pos + len(value), len(chars))):
-                    chars[k] = chars[k]._replace(fg=color)
+            for k in range(pos, min(pos + len(value), len(chars))):
+                chars[k] = token_style(ttype, chars[k])
             pos += len(value)
         emph_bg = role(
             "diff.add.emph" if line.kind == "+" else "diff.del.emph"

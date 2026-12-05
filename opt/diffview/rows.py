@@ -14,6 +14,7 @@ class Row:
     page: int = 0
     note: str = ""  # the comment a note row shows
     thread: str = ""  # and the thread it is in
+    tokens: list = dc.field(default_factory=list)  # a note line's Markdown
 
 
 class Quit(Exception):
