@@ -17,7 +17,7 @@ import os
 import re
 import signal
 from pathlib import Path
-from subprocess import DEVNULL, TimeoutExpired, run
+from subprocess import DEVNULL, Popen, TimeoutExpired, run
 
 from cfg.theme import osc, xfwm
 from cfg.theme.render import (
@@ -109,8 +109,12 @@ def update_tmux_client_colors() -> None:
 
     osc.repaint writes to the client ttys past tmux, so tmux keeps answering
     a pane's OSC 11 with the color it learned at attach, and codex paints its
-    composer for the wrong theme. tmux asks again on a client resize, at most
-    every 30 seconds, and a WINCH to the client is a resize.
+    composer for the wrong theme. tmux asks again on a client resize, and a
+    WINCH to the client is a resize.
+
+    tmux ignores a resize within 30 seconds of its last ask, though, and a
+    login switch lands right after a fresh attach asked the terminal while it
+    still had the old theme. So WINCH again once that window has passed.
     """
     try:
         clients = run(
@@ -127,6 +131,21 @@ def update_tmux_client_colors() -> None:
             os.kill(int(pid), signal.SIGWINCH)
         except (OSError, ValueError):
             pass
+    try:
+        Popen(
+            [
+                "sh",
+                "-c",
+                "sleep 31; tmux list-clients -F '#{client_pid}' "
+                "| xargs -r kill -WINCH",
+            ],
+            stdin=DEVNULL,
+            stdout=DEVNULL,
+            stderr=DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
 
 
 def update_running_zsh() -> None:
