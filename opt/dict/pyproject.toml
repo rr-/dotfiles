@@ -1,0 +1,16 @@
+[project]
+name = "dict"
+version = "1.0"
+description = "Command line dictionary lookups: edict, jmdict, jisho, urban, sjp and more"
+requires-python = ">=3.12"
+dependencies = ["requests", "beautifulsoup4", "tqdm"]
+
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dict", "dict.engines"]
+
+[tool.setuptools.package-dir]
+dict = "."

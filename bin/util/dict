@@ -1,0 +1,28 @@
+#!/usr/bin/env -S uv run --script
+#
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "requests==2.34.2",
+#     "beautifulsoup4==4.14.3",
+#     "tqdm==4.70.1",
+#     "dict",
+# ]
+#
+# [tool.uv.sources]
+# dict = { path = "../../opt/dict", editable = true }
+#
+# [tool.uv]
+# exclude-newer = "2026-12-01T00:00:00Z"
+# ///
+"""Look a phrase up in a dictionary: dict -e <engine> <phrase>.
+
+The code lives in opt/dict; the shell aliases (edict, urban, jisho, ...)
+pick the engine.
+"""
+
+import sys
+
+from dict.__main__ import main
+
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,1096 @@
+{
+    "meta": {
+        "status": 200
+    },
+    "data": [
+        {
+            "slug": "\u8a66\u3057",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [
+                "jlpt-n3"
+            ],
+            "japanese": [
+                {
+                    "word": "\u8a66\u3057",
+                    "reading": "\u305f\u3081\u3057"
+                },
+                {
+                    "word": "\u9a13\u3057",
+                    "reading": "\u305f\u3081\u3057"
+                },
+                {
+                    "word": "\u9a13",
+                    "reading": "\u305f\u3081\u3057"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "trial",
+                        "test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8a66\u7df4",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8a66\u7df4",
+                    "reading": "\u3057\u308c\u3093"
+                },
+                {
+                    "word": "\u8a66\u7149",
+                    "reading": "\u3057\u308c\u3093"
+                },
+                {
+                    "word": "\u8a66\u932c",
+                    "reading": "\u3057\u308c\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "test",
+                        "trial",
+                        "probation",
+                        "ordeal",
+                        "tribulation"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8a66\u9a13",
+            "is_common": true,
+            "tags": [
+                "wanikani9"
+            ],
+            "jlpt": [
+                "jlpt-n4"
+            ],
+            "japanese": [
+                {
+                    "word": "\u8a66\u9a13",
+                    "reading": "\u3057\u3051\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "examination",
+                        "exam",
+                        "test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "trial",
+                        "experiment",
+                        "test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u30c6\u30b9\u30c8",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [
+                "jlpt-n5"
+            ],
+            "japanese": [
+                {
+                    "reading": "\u30c6\u30b9\u30c8"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "examination",
+                        "quiz",
+                        "test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "test",
+                        "tryout",
+                        "trial"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "rehearsal (in filming)"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "Test"
+                    ],
+                    "parts_of_speech": [
+                        "Wikipedia definition"
+                    ],
+                    "links": [
+                        {
+                            "text": "Read \u201cTest\u201d on English Wikipedia",
+                            "url": "http://en.wikipedia.org/wiki/Test?oldid=489920455"
+                        },
+                        {
+                            "text": "Read \u201c\u30c6\u30b9\u30c8\u201d on Japanese Wikipedia",
+                            "url": "http://ja.wikipedia.org/wiki/\u30c6\u30b9\u30c8?oldid=41180564"
+                        }
+                    ],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [],
+                    "sentences": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": "http://dbpedia.org/resource/Test"
+            }
+        },
+        {
+            "slug": "\u8a66\u91d1\u77f3",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8a66\u91d1\u77f3",
+                    "reading": "\u3057\u304d\u3093\u305b\u304d"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "touchstone",
+                        "Lydian stone"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "touchstone (e.g. of success)",
+                        "test",
+                        "litmus test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "Touchstone (assaying tool)"
+                    ],
+                    "parts_of_speech": [
+                        "Wikipedia definition"
+                    ],
+                    "links": [
+                        {
+                            "text": "Read \u201cTouchstone (assaying tool)\u201d on English Wikipedia",
+                            "url": "http://en.wikipedia.org/wiki/Touchstone_(assaying_tool)?oldid=492745731"
+                        },
+                        {
+                            "text": "Read \u201c\u8a66\u91d1\u77f3\u201d on Japanese Wikipedia",
+                            "url": "http://ja.wikipedia.org/wiki/\u8a66\u91d1\u77f3?oldid=42447176"
+                        }
+                    ],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [],
+                    "sentences": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": "http://dbpedia.org/resource/Touchstone_(assaying_tool)"
+            }
+        },
+        {
+            "slug": "\u8a66\u3059",
+            "is_common": true,
+            "tags": [
+                "wanikani11"
+            ],
+            "jlpt": [
+                "jlpt-n3"
+            ],
+            "japanese": [
+                {
+                    "word": "\u8a66\u3059",
+                    "reading": "\u305f\u3081\u3059"
+                },
+                {
+                    "word": "\u9a13\u3059",
+                    "reading": "\u305f\u3081\u3059"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "to attempt",
+                        "to test",
+                        "to try out"
+                    ],
+                    "parts_of_speech": [
+                        "Godan verb with 'su' ending",
+                        "Transitive verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8003\u8a66",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8003\u8a66",
+                    "reading": "\u3053\u3046\u3057"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "test",
+                        "exam"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8a66\u4e57",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8a66\u4e57",
+                    "reading": "\u3057\u3058\u3087\u3046"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "test drive",
+                        "test ride",
+                        "trial ride"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u6838\u5b9f\u9a13",
+            "is_common": true,
+            "tags": [
+                "wanikani36"
+            ],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u6838\u5b9f\u9a13",
+                    "reading": "\u304b\u304f\u3058\u3063\u3051\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "nuclear (bomb) test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "Nuclear weapons testing"
+                    ],
+                    "parts_of_speech": [
+                        "Wikipedia definition"
+                    ],
+                    "links": [
+                        {
+                            "text": "Read \u201cNuclear weapons testing\u201d on English Wikipedia",
+                            "url": "http://en.wikipedia.org/wiki/Nuclear_weapons_testing?oldid=494925507"
+                        },
+                        {
+                            "text": "Read \u201c\u6838\u5b9f\u9a13\u201d on Japanese Wikipedia",
+                            "url": "http://ja.wikipedia.org/wiki/\u6838\u5b9f\u9a13?oldid=42601217"
+                        }
+                    ],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [],
+                    "sentences": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": "http://dbpedia.org/resource/Nuclear_weapons_testing"
+            }
+        },
+        {
+            "slug": "\u8840\u6db2\u691c\u67fb",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8840\u6db2\u691c\u67fb",
+                    "reading": "\u3051\u3064\u3048\u304d\u3051\u3093\u3055"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "blood test",
+                        "hemanalysis"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "Blood test"
+                    ],
+                    "parts_of_speech": [
+                        "Wikipedia definition"
+                    ],
+                    "links": [
+                        {
+                            "text": "Read \u201cBlood test\u201d on English Wikipedia",
+                            "url": "http://en.wikipedia.org/wiki/Blood_test?oldid=492057426"
+                        },
+                        {
+                            "text": "Read \u201c\u8840\u6db2\u691c\u67fb\u201d on Japanese Wikipedia",
+                            "url": "http://ja.wikipedia.org/wiki/\u8840\u6db2\u691c\u67fb?oldid=39281725"
+                        }
+                    ],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [],
+                    "sentences": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": "http://dbpedia.org/resource/Blood_test"
+            }
+        },
+        {
+            "slug": "\u8a66\u9a13\u7ba1",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8a66\u9a13\u7ba1",
+                    "reading": "\u3057\u3051\u3093\u304b\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "test tube"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "Test tube"
+                    ],
+                    "parts_of_speech": [
+                        "Wikipedia definition"
+                    ],
+                    "links": [
+                        {
+                            "text": "Read \u201cTest tube\u201d on English Wikipedia",
+                            "url": "http://en.wikipedia.org/wiki/Test_tube?oldid=493394952"
+                        },
+                        {
+                            "text": "Read \u201c\u8a66\u9a13\u7ba1\u201d on Japanese Wikipedia",
+                            "url": "http://ja.wikipedia.org/wiki/\u8a66\u9a13\u7ba1?oldid=42576641"
+                        }
+                    ],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [],
+                    "sentences": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": "http://dbpedia.org/resource/Test_tube"
+            }
+        },
+        {
+            "slug": "\u898b\u308b",
+            "is_common": true,
+            "tags": [
+                "wanikani4",
+                "wanikani22"
+            ],
+            "jlpt": [
+                "jlpt-n5"
+            ],
+            "japanese": [
+                {
+                    "word": "\u898b\u308b",
+                    "reading": "\u307f\u308b"
+                },
+                {
+                    "word": "\u89b3\u308b",
+                    "reading": "\u307f\u308b"
+                },
+                {
+                    "word": "\u8996\u308b",
+                    "reading": "\u307f\u308b"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "to see",
+                        "to look",
+                        "to watch",
+                        "to view",
+                        "to observe"
+                    ],
+                    "parts_of_speech": [
+                        "Ichidan verb",
+                        "Transitive verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "to examine",
+                        "to look over",
+                        "to assess",
+                        "to check",
+                        "to judge"
+                    ],
+                    "parts_of_speech": [
+                        "Ichidan verb",
+                        "Transitive verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "to look after",
+                        "to attend to",
+                        "to take care of",
+                        "to keep an eye on"
+                    ],
+                    "parts_of_speech": [
+                        "Ichidan verb",
+                        "Transitive verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [
+                        "\u770b\u308b"
+                    ],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "to experience",
+                        "to meet with (misfortune, success, etc.)"
+                    ],
+                    "parts_of_speech": [
+                        "Ichidan verb",
+                        "Transitive verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "to try ...",
+                        "to have a go at ...",
+                        "to give ... a try"
+                    ],
+                    "parts_of_speech": [
+                        "Auxiliary verb",
+                        "Ichidan verb"
+                    ],
+                    "links": [],
+                    "tags": [
+                        "Usually written using kana alone"
+                    ],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [
+                        "after the -te form of a verb"
+                    ]
+                },
+                {
+                    "english_definitions": [
+                        "to see (that) ...",
+                        "to find (that) ..."
+                    ],
+                    "parts_of_speech": [
+                        "Auxiliary verb",
+                        "Ichidan verb"
+                    ],
+                    "links": [],
+                    "tags": [
+                        "Usually written using kana alone"
+                    ],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": [
+                        "as \u301c\u3066\u307f\u308b\u3068, \u301c\u3066\u307f\u305f\u3089, \u301c\u3066\u307f\u308c\u3070, etc."
+                    ]
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8003\u67fb",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8003\u67fb",
+                    "reading": "\u3053\u3046\u3055"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "examination",
+                        "consideration",
+                        "test",
+                        "quiz"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8996\u529b\u691c\u67fb",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8996\u529b\u691c\u67fb",
+                    "reading": "\u3057\u308a\u3087\u304f\u3051\u3093\u3055"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "eye test",
+                        "eyesight test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u82f1\u691c",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u82f1\u691c",
+                    "reading": "\u3048\u3044\u3051\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "English proficiency test (esp. the STEP test)"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [
+                        "Abbreviation"
+                    ],
+                    "restrictions": [],
+                    "see_also": [
+                        "\u5b9f\u7528\u82f1\u8a9e\u6280\u80fd\u691c\u5b9a"
+                    ],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u88ab\u9a13\u8005",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u88ab\u9a13\u8005",
+                    "reading": "\u3072\u3051\u3093\u3057\u3083"
+                },
+                {
+                    "word": "\u88ab\u691c\u8005",
+                    "reading": "\u3072\u3051\u3093\u3057\u3083"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "subject (of a medical experiment, etc.)",
+                        "test subject",
+                        "trial subject",
+                        "testee"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [
+                        "\u88ab\u9a13\u8005"
+                    ],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                },
+                {
+                    "english_definitions": [
+                        "examinee (of a full-body scan, etc.)"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u6a21\u64ec\u8a66\u9a13",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u6a21\u64ec\u8a66\u9a13",
+                    "reading": "\u3082\u304e\u3057\u3051\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "mock exam",
+                        "practice exam",
+                        "practice test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u8a66\u904b\u8ee2",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u8a66\u904b\u8ee2",
+                    "reading": "\u3057\u3046\u3093\u3066\u3093"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "trial run",
+                        "test run"
+                    ],
+                    "parts_of_speech": [
+                        "Noun",
+                        "Suru verb"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u529b\u8a66\u3057",
+            "is_common": true,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u529b\u8a66\u3057",
+                    "reading": "\u3061\u304b\u3089\u3060\u3081\u3057"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "test of one's strength",
+                        "test of one's ability"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [],
+                    "restrictions": [],
+                    "see_also": [],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        },
+        {
+            "slug": "\u6a21\u8a66",
+            "is_common": false,
+            "tags": [],
+            "jlpt": [],
+            "japanese": [
+                {
+                    "word": "\u6a21\u8a66",
+                    "reading": "\u3082\u3057"
+                }
+            ],
+            "senses": [
+                {
+                    "english_definitions": [
+                        "mock exam",
+                        "practice exam",
+                        "practice test"
+                    ],
+                    "parts_of_speech": [
+                        "Noun"
+                    ],
+                    "links": [],
+                    "tags": [
+                        "Abbreviation"
+                    ],
+                    "restrictions": [],
+                    "see_also": [
+                        "\u6a21\u64ec\u8a66\u9a13"
+                    ],
+                    "antonyms": [],
+                    "source": [],
+                    "info": []
+                }
+            ],
+            "attribution": {
+                "jmdict": true,
+                "jmnedict": false,
+                "dbpedia": false
+            }
+        }
+    ]
+}
