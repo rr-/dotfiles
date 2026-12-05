@@ -183,14 +183,14 @@ alias ajaen='atl ja en'
 
 alias pyup='pip install --user --upgrade --no-deps .'
 
-alias reverso='p -m dict -e reverso'
-alias urban='p -m dict -e urban'
-alias sjp='p -m dict -e sjp'
-alias jisho='p -m dict -e jisho'
-alias wordhippo='p -m dict -e wordhippo'
-alias synonim='p -m dict -e synonim'
-alias edict='p -m dict -e edict'
-alias jmdict='p -m dict -e jmdict'
+alias reverso='dict -e reverso'
+alias urban='dict -e urban'
+alias sjp='dict -e sjp'
+alias jisho='dict -e jisho'
+alias wordhippo='dict -e wordhippo'
+alias synonim='dict -e synonim'
+alias edict='dict -e edict'
+alias jmdict='dict -e jmdict'
 
 alias tmp=ul-tmp
 
