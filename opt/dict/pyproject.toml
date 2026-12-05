@@ -1,7 +1,7 @@
 [project]
 name = "dict"
 version = "1.0"
-description = "Command line dictionary lookups: edict, jmdict, jisho, urban, sjp and more"
+description = "Command line dictionary lookups: JMdict, Wiktionary, jisho, sjp and more"
 requires-python = ">=3.12"
 dependencies = ["requests", "beautifulsoup4", "tqdm"]
 
@@ -14,3 +14,11 @@ packages = ["dict", "dict.engines"]
 
 [tool.setuptools.package-dir]
 dict = "."
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+target-version = "py312"
+
+[tool.ruff.lint]
+# modern syntax (pyupgrade) and likely bugs (bugbear)
+extend-select = ["UP", "B"]

@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import IO, Optional
+from typing import IO
 from urllib.parse import quote
 
 from bs4 import BeautifulSoup
@@ -39,18 +39,11 @@ class BaseWordHippoResult:
 
     @property
     def column_size(self) -> int:
-        """Maximum item length to align the results in a table.
-
-        :return: max item length
-        """
+        """Maximum item length to align the results in a table."""
         raise NotImplementedError("not implemented")  # pragma: no cover
 
     def print_to_stream(self, file: IO[str], column_size: int) -> None:
-        """Print self to the given stream.
-
-        :param file: output stream
-        :param column_size: column size for aligning the results in a table
-        """
+        """Print self to the given stream."""
         raise NotImplementedError("not implemented")  # pragma: no cover
 
 
@@ -124,7 +117,7 @@ class WordHippoEngine(BaseEngine[BaseWordHippoResult]):
     def lookup_phrase(
         self, args: argparse.Namespace, phrase: str
     ) -> Iterable[BaseWordHippoResult]:
-        func_map: dict[Optional[int], TLookupFunc] = {
+        func_map: dict[int | None, TLookupFunc] = {
             WordHippoLookupMode.SYNONYMS: self.get_synonyms,
             WordHippoLookupMode.MEANINGS: self.get_meanings,
             None: self.get_synonyms,
@@ -134,11 +127,7 @@ class WordHippoEngine(BaseEngine[BaseWordHippoResult]):
 
     @staticmethod
     def get_synonyms(phrase: str) -> Iterable[WordHippoSynonymResult]:
-        """Get synonyms for the given phrase.
-
-        :param phrase: phrase to look up
-        :return: a generator of synonyms
-        """
+        """Get synonyms for the given phrase."""
         url = SYNONYMS_URL.format(quote(phrase))
         response = get(url)
         soup = BeautifulSoup(response.text, "html.parser")
@@ -162,11 +151,7 @@ class WordHippoEngine(BaseEngine[BaseWordHippoResult]):
 
     @staticmethod
     def get_meanings(phrase: str) -> Iterable[WordHippoMeaningResult]:
-        """Get meanings for the given phrase.
-
-        :param phrase: phrase to look up
-        :return: a generator of meanings
-        """
+        """Get meanings for the given phrase."""
         url = MEANINGS_URL.format(quote(phrase))
         response = get(url)
         soup = BeautifulSoup(response.text, "html.parser")

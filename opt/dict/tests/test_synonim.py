@@ -32,7 +32,6 @@ from dict.__main__ import main
     ],
 )
 def test_synonim(
-    # pylint: disable=too-many-arguments
     data_dir: Path,
     capsys,
     test_file_prefix: str,

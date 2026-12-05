@@ -55,8 +55,5 @@ class UrbanEngine(BaseEngine[UrbanResult]):
             print("Example:", file=file)
             print(wrap_long_text(result.example), file=file)
             if result.thumbs_up or result.thumbs_down:
-                print(
-                    "+%d -%d" % (result.thumbs_up, result.thumbs_down),
-                    file=file,
-                )
+                print(f"+{result.thumbs_up} -{result.thumbs_down}", file=file)
             print(file=file)

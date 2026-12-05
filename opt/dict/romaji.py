@@ -100,7 +100,7 @@ for _row, _kana in {
     "m": "み",
     "r": "り",
 }.items():
-    for _v, _small in zip("auo", "ゃゅょ"):
+    for _v, _small in zip("auo", "ゃゅょ", strict=False):
         _SYLLABLES[f"{_row}y{_v}"] = _kana + _small
 for _prefixes, _kana in [
     (["sh", "sy"], "し"),
@@ -109,7 +109,7 @@ for _prefixes, _kana in [
     (["dy"], "ぢ"),
 ]:
     for _prefix in _prefixes:
-        for _v, _small in zip("auo", "ゃゅょ"):
+        for _v, _small in zip("auo", "ゃゅょ", strict=False):
             _SYLLABLES[f"{_prefix}{_v}"] = _kana + _small
 
 _LONGEST = max(map(len, _SYLLABLES))

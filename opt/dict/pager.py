@@ -17,7 +17,7 @@ def pager(text: str) -> None:
     """
     env = {**os.environ}
     env.setdefault("LESS", "FRX")
-    proc = subprocess.Popen(  # pylint: disable=consider-using-with
+    proc = subprocess.Popen(
         os.environ.get("PAGER") or "less",
         shell=True,
         stdin=subprocess.PIPE,
@@ -51,12 +51,8 @@ def pager(text: str) -> None:
 def print_in_columns(
     items: Iterable[str], file: IO[str], column_size: int = 0
 ) -> None:
-    """Print items in columns, filling the terminal horizontally.
-
-    :param items: list of phrases to print in columns
-    :param file: output stream
-    :param column_size: max item length, if empty, calculate automatically
-    """
+    """Print items in columns, filling the terminal horizontally; with no
+    column_size, the longest item sets it."""
     items = [f"- {item} " for item in items]
     if not column_size:
         column_size = max((len(item) for item in items), default=5)

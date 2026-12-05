@@ -3,7 +3,6 @@
 import argparse
 import io
 import sys
-from typing import Optional
 
 from dict.colors import COLOR_ERROR, COLOR_PROMPT, COLOR_RESET
 from dict.engines import BaseEngine
@@ -25,10 +24,7 @@ class CustomHelpFormatter(argparse.HelpFormatter):
 
 
 def parse_args(args: list[str]) -> argparse.Namespace:
-    """Parse command line arguments.
-
-    :return: parsed command line arguments
-    """
+    """Parse command line arguments."""
     root_parser = argparse.ArgumentParser(
         prog="dict",
         description="Looks up phrases in a chosen dictionary.",
@@ -54,7 +50,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     ret, _ = root_parser.parse_known_args(args)
 
     # try to get the engine
-    engine: Optional[BaseEngine] = None
+    engine: BaseEngine | None = None
     for cls in BaseEngine.__subclasses__():
         if ret.engine in cls.names:
             engine = cls()

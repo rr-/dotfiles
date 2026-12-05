@@ -3,7 +3,7 @@
 import argparse
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import IO, Optional
+from typing import IO
 
 from dict.colors import COLOR_HIGHLIGHT, COLOR_RESET
 from dict.engines.base import BaseEngine
@@ -14,8 +14,8 @@ from dict.http import get
 class JishoResultJapaneseInfo:
     """Information on Japanese spelling from a Jisho.org result."""
 
-    word: Optional[str]
-    reading: Optional[str]
+    word: str | None
+    reading: str | None
 
 
 @dataclass

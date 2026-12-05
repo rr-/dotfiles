@@ -4,7 +4,7 @@ import argparse
 import urllib.parse
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import IO, Optional
+from typing import IO
 
 from bs4 import BeautifulSoup
 
@@ -18,7 +18,7 @@ from dict.pager import print_in_columns
 class SynonimResult:
     """A result from the synonim.net engine."""
 
-    meaning: Optional[str]
+    meaning: str | None
     synonyms: list[str]
 
 
