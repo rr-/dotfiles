@@ -12,6 +12,7 @@ from .model import relative_date, wrap
 from .review import Review, can_anchor, make_anchor
 from .rows import Row
 from .session import Session
+from .stores import StoreError
 from .term import LineBuf, Mouse
 from .theme import VERDICT_CHIP, VERDICT_MARK, Style, role, token_style
 
@@ -198,13 +199,23 @@ class Notes:
             self.flash("nothing to save", "text.faint")
             return
         mark = self.mark()
+        try:
+            if target[0] == "reply":
+                reopened = self.session.reply(target[1], text)
+            else:
+                self.session.comment(target, text)
+        except StoreError as ex:
+            self.drafts[self.draft_key(target)] = text
+            self.show_alert(
+                "the review store failed; kept as a draft", str(ex)
+            )
+            return
         if target[0] == "reply":
-            if self.session.reply(target[1], text):
+            if reopened:
                 self.flash("replied, and opened the thread again")
             else:
                 self.flash("replied")
         else:
-            self.session.comment(target, text)
             self.flash(
                 {
                     "line": "commented",
@@ -353,12 +364,16 @@ class Notes:
 
     def reload_review(self) -> None:
         if self.review is not None:
-            self.review.load()
+            try:
+                self.review.load()
+            except StoreError as ex:
+                self.flash(str(ex), "state.warning")
+                return
             if self.review.bad:
                 noun = "line" if self.review.bad == 1 else "lines"
                 self.flash(
                     f"skipped {self.review.bad} bad {noun} of "
-                    f"{self.review.path}",
+                    f"{self.review.where}",
                     "state.warning",
                 )
 

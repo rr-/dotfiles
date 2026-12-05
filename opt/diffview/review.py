@@ -1,7 +1,9 @@
-"""Review comments and approvals, kept in one JSONL file per repository.
+"""Review comments and approvals, kept as JSONL records per repository.
 
-The file is `review.jsonl` in the repository's common .git directory, so
-every worktree shares it. Each line is one JSON record:
+By default they are the lines of `review.jsonl` in the repository's
+common .git directory, so every worktree shares them; review.store can
+keep them behind a command instead (see "the review store" below). Each
+line is one JSON record:
 
     {"id": "a1b2c3", "author": "me", "text": "...", "created": "<iso>",
      "reply_to": null, "status": "open",
@@ -77,14 +79,14 @@ by a path limit, does not count. One without `diffs` approves no file.
 """
 
 import json
-import os
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .model import Commit, FileDiff, Hunk, Line
+from .stores import REVIEW_FILE, Backend, JsonlBackend
 
-REVIEW_FILE = "review.jsonl"
+__all__ = ["REVIEW_FILE", "Review"]
 ANCHOR_CONTEXT = 3
 HUNK_FUNC_SCORE = 5
 CONTEXT_SCORE = 10
@@ -95,12 +97,19 @@ def now_iso() -> str:
 
 
 class Review:
-    def __init__(self, path: Path, branch: str | None = None) -> None:
-        self.path = path
+    def __init__(
+        self, store: Path | Backend, branch: str | None = None
+    ) -> None:
+        self.backend = (
+            JsonlBackend(store) if isinstance(store, Path) else store
+        )
+        self.path = self.backend.path  # None for a command store
+        self.where = self.backend.where
         self.branch = branch  # new threads are about this branch only
         self.load()
 
     def load(self) -> None:
+        lines = self.backend.lines()  # a store that fails keeps what was
         self.comments: dict[str, dict] = {}
         self.approvals: dict[str, bool] = {}
         self.changes: dict[str, bool] = {}
@@ -109,11 +118,7 @@ class Review:
         self.from_files: dict[str, bool] = {}
         self.commit_digests: dict[str, dict | None] = {}
         self.bad = 0
-        try:
-            text = self.path.read_text()
-        except FileNotFoundError:
-            return
-        for line in text.splitlines():
+        for line in lines:
             if not line.strip():
                 continue
             try:
@@ -158,8 +163,7 @@ class Review:
         return True
 
     def append(self, rec: dict) -> None:
-        with self.path.open("a") as handle:
-            handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self.backend.append(rec)
         self.apply(rec)
 
     def add(self, author: str, text: str, **fields) -> str:
@@ -283,16 +287,13 @@ class Review:
         """Drop the threads and approvals of commits that have landed.
 
         A title in done and not in keep goes, with every reply to its
-        threads. The file is written anew and renamed over the old one,
-        unless something appended to it meanwhile: then it is read again.
-        Gives how many threads and approvals went.
+        threads. The store drops them, unless something appended to it
+        meanwhile: then it is read again. Gives how many threads and
+        approvals went.
         """
         gone = done - keep
         for _ in range(5):
-            try:
-                seen = self.path.stat()
-            except FileNotFoundError:
-                return 0, 0
+            seen = self.backend.version()
             self.load()
             roots = {
                 cid
@@ -306,31 +307,10 @@ class Review:
             }
             if not roots and not approvals:
                 return 0, 0
-            kept = []
-            for line in self.path.read_text().splitlines():
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    kept.append(line)  # not ours to judge
-                    continue
-                if not isinstance(rec, dict):
-                    kept.append(line)
-                elif rec.get("type") == "approval":
-                    if rec.get("commit_title") not in approvals:
-                        kept.append(line)
-                elif self.root(str(rec.get("id"))) not in roots:
-                    kept.append(line)
-            tmp = self.path.with_name(self.path.name + ".prune")
-            tmp.write_text("".join(line + "\n" for line in kept))
-            now = self.path.stat()
-            if (now.st_size, now.st_mtime_ns) == (
-                seen.st_size,
-                seen.st_mtime_ns,
-            ):
-                os.replace(tmp, self.path)
+            ids = {cid for cid in self.comments if self.root(cid) in roots}
+            if self.backend.drop(ids, approvals, seen):
                 self.load()
                 return len(roots), len(approvals)
-            tmp.unlink(missing_ok=True)
         self.load()
         return 0, 0
 

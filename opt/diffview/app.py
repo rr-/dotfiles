@@ -32,6 +32,7 @@ from .prompt import edit_line
 from .review import Review
 from .rows import Quit, Row
 from .sources import TreeSource
+from .stores import StoreError
 from .term import Mouse, Terminal
 from .theme import PLAIN, Style, role
 from .tree import Node, build_tree, walk_tree
@@ -343,12 +344,19 @@ class App(Draw, Notes):
         worktree = None
         if self.git_cmd == "diff" and self.git_args is not None:
             worktree = self.root  # a diff may be against the worktree
+        review_files: list[Path] = []
+        version = None
+        if self.review is not None:
+            review_files = self.review.backend.watch_paths()
+            if not review_files:
+                version = self.review.backend.version
         self.watcher = Watcher(
             gd,
             git_common_dir(),
-            self.review.path if self.review is not None else None,
+            review_files,
             worktree,
             self.term._wake,
+            review_version=version,
         )
         self.watcher.start()
 
@@ -1229,3 +1237,5 @@ class App(Draw, Notes):
                     self.handle(key)
             except Quit:
                 return
+            except StoreError as ex:
+                self.show_alert("the review store failed", str(ex))

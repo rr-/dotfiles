@@ -15,7 +15,7 @@ from pathlib import Path
 from pygments.token import Generic, Keyword, String, Token
 
 from diffview.app import App
-from diffview.cli import branch_list, branch_review
+from diffview.cli import branch_list, branch_review, open_review, review_list
 from diffview.finder import rank
 from diffview.gitio import branch_diff_args, log_args, run_git
 from diffview.highlight import markdown_lines, wrap_tokens
@@ -24,6 +24,7 @@ from diffview.prompt import edit_line
 from diffview.review import Review, make_anchor, place
 from diffview.session import Session
 from diffview.sources import TreeSource
+from diffview.stores import STORE_ENV, CommandBackend, StoreError
 from diffview.term import Mouse
 from diffview.theme import Style, sgr, token_style
 from diffview.tree import walk_tree
@@ -1202,6 +1203,152 @@ class AppTests(RepoTest):
         app.mouse(Mouse(64, 2, 3, True))
         app.mouse(Mouse(0, 2, 3, True))
         app.draw()
+
+
+# A review store command keeping the records in a file of its own, and
+# logging each call with its context, as the protocol has them.
+FAKE_STORE = """\
+import json, os, sys
+from pathlib import Path
+op, ctx = sys.argv[1], json.loads(sys.argv[2])
+home = Path(os.environ["FAKE_STORE_HOME"])
+data = home / "records.jsonl"
+with (home / "calls.jsonl").open("a") as log:
+    log.write(json.dumps([op, ctx]) + "\\n")
+lines = data.read_text().splitlines() if data.exists() else []
+if op == "load":
+    print("\\n".join(lines))
+elif op == "append":
+    rec = json.loads(sys.stdin.read())
+    with data.open("a") as f:
+        f.write(json.dumps(rec) + "\\n")
+elif op == "version":
+    print(len(lines))
+elif op == "drop":
+    body = json.loads(sys.stdin.read())
+    kept = [l for l in lines if (lambda r: r.get("id") not in body["ids"] and not
+            (r.get("type") == "approval" and r.get("commit_title") in body["titles"]))(json.loads(l))]
+    data.write_text("".join(l + "\\n" for l in kept))
+elif op == "watch":
+    if os.environ.get("FAKE_STORE_WATCH"):
+        print(data)
+else:
+    sys.exit("unknown op " + op)
+"""
+
+
+class CommandStoreTests(RepoTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = Path(self.tmp.name) / "store-home"
+        self.home.mkdir()
+        script = self.home / "store.py"
+        script.write_text(FAKE_STORE)
+        self.command = f"python3 {script}"
+        self.env = {"FAKE_STORE_HOME": str(self.home)}
+        for k, v in self.env.items():
+            os.environ[k] = v
+        self.addCleanup(os.environ.pop, "FAKE_STORE_HOME", None)
+        self.addCleanup(os.environ.pop, STORE_ENV, None)
+        os.environ.pop(STORE_ENV, None)
+
+    def calls(self) -> list:
+        path = self.home / "calls.jsonl"
+        return [json.loads(x) for x in path.read_text().splitlines()]
+
+    def records(self) -> list[dict]:
+        path = self.home / "records.jsonl"
+        return [json.loads(x) for x in path.read_text().splitlines()]
+
+    def test_git_config_selects_the_command_and_records_go_there(self) -> None:
+        git(self.repo, "config", "review.store", self.command)
+        self.store = open_review("topic")
+        self.assertIsNone(self.store.path)
+        self.assertIn(self.command, self.store.where)
+        cid = self.comment_on("new one")
+        self.store.approve("Add two lines", True)
+        self.assertFalse((self.repo / ".git/review.jsonl").exists())
+        self.assertEqual(self.records()[0]["id"], cid)
+        self.assertEqual(self.records()[0]["branch"], "topic")
+        op, ctx = self.calls()[-1]
+        self.assertEqual(op, "append")
+        self.assertEqual(ctx["branch"], "topic")
+        self.assertEqual(Path(ctx["git_dir"]), (self.repo / ".git").resolve())
+        self.assertEqual(Path(ctx["worktree"]), self.repo.resolve())
+        again = open_review("topic")
+        self.assertEqual(again.verdict("Add two lines"), "approved")
+        self.assertEqual(self.where(cid), ("line", "new one", 11))
+        out = review_list("main..topic", False)
+        self.assertIn("approved", out)
+        self.assertIn(f"#{cid} open", out)
+
+    def test_the_environment_wins_and_empty_means_the_file(self) -> None:
+        git(self.repo, "config", "review.store", "false")
+        os.environ[STORE_ENV] = self.command
+        self.assertIsInstance(open_review().backend, CommandBackend)
+        os.environ[STORE_ENV] = ""
+        self.assertEqual(
+            open_review().path, (self.repo / ".git/review.jsonl").resolve()
+        )
+
+    def test_prune_drops_through_the_command(self) -> None:
+        self.store = Review(CommandBackend(self.command, {"branch": None}))
+        landed = self.store.add("me", "old", commit_title="Base")
+        self.store.add("claude", "fixed", reply_to=landed)
+        self.store.approve("Base", True)
+        live = self.store.add("me", "split", commit_title="Add two lines")
+        self.assertEqual(self.store.prune({"Base"}, {"Add two lines"}), (1, 1))
+        self.assertEqual([r.get("id") for r in self.records()], [live])
+        self.assertEqual([c["id"] for c in self.store.threads()], [live])
+
+    def test_a_failing_command_says_why_and_keeps_what_was(self) -> None:
+        self.store = Review(CommandBackend(self.command, {}))
+        self.store.add("me", "kept", commit_title="Add two lines")
+        self.store.backend.command = "echo broken >&2; exit 3; :"
+        with self.assertRaisesRegex(StoreError, "load failed: broken"):
+            self.store.load()
+        self.assertEqual(len(self.store.threads()), 1)
+        with self.assertRaises(StoreError):
+            self.store.add("me", "lost", commit_title="Add two lines")
+        self.assertEqual(len(self.store.threads()), 1)
+
+    def watcher(
+        self, backend: CommandBackend
+    ) -> tuple[Watcher, threading.Event]:
+        woke = threading.Event()
+        paths = backend.watch_paths()
+        w = Watcher(
+            self.repo / ".git",
+            self.repo / ".git",
+            paths,
+            None,
+            woke.set,
+            poll_every=0.2,
+            review_version=None if paths else backend.version,
+        )
+        w.start()
+        self.addCleanup(w.stop)
+        return w, woke
+
+    def test_the_watcher_polls_the_version(self) -> None:
+        backend = CommandBackend(self.command, {})
+        self.assertEqual(backend.watch_paths(), [])
+        w, woke = self.watcher(backend)
+        Review(backend).add("me", "hi", commit_title="Add two lines")
+        self.assertTrue(woke.wait(5))
+        self.assertIn("review", w.take())
+
+    def test_the_watcher_follows_the_paths_watch_names(self) -> None:
+        os.environ["FAKE_STORE_WATCH"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_STORE_WATCH", None)
+        backend = CommandBackend(self.command, {})
+        (self.home / "records.jsonl").write_text("")
+        self.assertEqual(backend.watch_paths(), [self.home / "records.jsonl"])
+        w, woke = self.watcher(backend)
+        self.assertIsNotNone(w.inotify)
+        Review(backend).add("me", "hi", commit_title="Add two lines")
+        self.assertTrue(woke.wait(5))
+        self.assertEqual(w.take(), {"review"})
 
 
 class MarkdownTests(unittest.TestCase):

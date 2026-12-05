@@ -20,8 +20,9 @@
     git review prune [<range>]
 
 Comments and approvals go to review.jsonl in the repository's .git, for
-whoever fixes the commits to read and answer. `git review --help` gives
-the file's format. The code lives in opt/diffview.
+whoever fixes the commits to read and answer, or to the command that
+`git config review.store` names. `git review --help` gives the records'
+format and the store protocol. The code lives in opt/diffview.
 """
 
 import sys

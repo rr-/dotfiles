@@ -1,12 +1,14 @@
 """Notice when what the viewer shows changes on disk.
 
 A Watcher follows the files a diff or a review is made of: HEAD, the
-index, the refs, the review file and, for a diff against the worktree,
-the worktree's tracked directories. It uses inotify where there is one,
+index, the refs, the review files (review.jsonl, or those a review store
+names) and, for a diff against the worktree, the worktree's tracked
+directories. A review store with no files to watch is polled for its
+version instead. It uses inotify where there is one,
 and polls besides, comparing each file's inode, size and mtime, which
 also catches a file saved by renaming a new one over it. What changed
 comes out as kinds, "git" for anything that can change git's output and
-"review" for the review file, once things have been quiet for a moment.
+"review" for the review's records, once things have been quiet for a moment.
 """
 
 import ctypes
@@ -117,15 +119,20 @@ class Watcher:
         self,
         git_dir: Path,
         common_dir: Path,
-        review_file: Path | None,
+        review_files: Path | list[Path] | None,
         worktree: Path | None,
         wake: Callable[[], None],
         poll_every: float = POLL_EVERY,
         use_inotify: bool = True,
+        review_version: Callable[[], str | None] | None = None,
     ) -> None:
         self.git_dir = git_dir
         self.common_dir = common_dir
-        self.review_file = review_file
+        if isinstance(review_files, Path):
+            review_files = [review_files]
+        self.review_files = [Path(p) for p in review_files or []]
+        self.review_version = review_version
+        self.last_version = self.version()
         self.worktree = worktree
         self.wake = wake
         self.poll_every = poll_every
@@ -156,8 +163,9 @@ class Watcher:
             refs = self.common_dir / "refs"
             for d, _, _ in os.walk(refs):
                 self.add(Path(d), "refs")
-            if self.review_file is not None:
-                self.add(self.review_file.parent, "meta")
+            for d in {p.parent for p in self.review_files}:
+                if d not in (self.git_dir, self.common_dir):
+                    self.add(d, "meta")
         except OSError:
             # Out of watches, or a file system without inotify: poll.
             self.inotify.close()
@@ -189,10 +197,7 @@ class Watcher:
         if name.endswith(".lock"):
             return None  # git's work in progress; the rename after counts
         if kind == "meta":
-            if (
-                self.review_file is not None
-                and where / name == self.review_file
-            ):
+            if where / name in self.review_files:
                 return "review"
             return "git" if name in GIT_FILES else None
         if kind == "refs":
@@ -231,8 +236,8 @@ class Watcher:
         }
         for d, _, names in os.walk(self.common_dir / "refs"):
             files["git"].extend(Path(d) / n for n in names)
-        if self.review_file is not None:
-            files["review"] = [self.review_file]
+        if self.review_files:
+            files["review"] = list(self.review_files)
         if self.worktree is not None and not self.watch_worktree:
             proc = subprocess.run(
                 ["git", "-C", str(self.worktree), "ls-files", "-z"],
@@ -252,7 +257,21 @@ class Watcher:
         now = self.snapshot()
         changed = {k for k in now if now[k] != self.seen.get(k)}
         self.seen = now
+        if self.review_version is not None:
+            version = self.version()
+            if version != self.last_version:
+                self.last_version = version
+                changed.add("review")
         return changed
+
+    def version(self) -> str | None:
+        """The review store's version, None when it has none or fails."""
+        if self.review_version is None:
+            return None
+        try:
+            return self.review_version()
+        except Exception:
+            return None  # a store that fails now and then is no change
 
     # the thread
 
