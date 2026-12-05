@@ -38,6 +38,10 @@ def test_get_404() -> None:
     [
         (requests.Timeout(), "example.com timed out"),
         (requests.ConnectionError(), "can't reach example.com"),
+        (
+            requests.exceptions.SSLError(),
+            "example.com has a bad certificate",
+        ),
     ],
 )
 def test_get_network_trouble(error: Exception, message: str) -> None:

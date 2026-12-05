@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE JMdict [
+<!ELEMENT JMdict (entry*)>
+<!ENTITY n "noun (common) (futsuumeishi)">
+<!ENTITY adj-na "adjectival nouns or quasi-adjectives (keiyodoshi)">
+<!ENTITY uk "word usually written using kana alone">
+<!ENTITY arch "archaic">
+]>
+<JMdict>
+<entry>
+<ent_seq>1</ent_seq>
+<k_ele><keb>憂懼</keb></k_ele>
+<r_ele><reb>ゆうく</reb></r_ele>
+<sense><pos>&n;</pos><misc>&arch;</misc><gloss>fear &amp; anxiety</gloss></sense>
+</entry>
+<entry>
+<ent_seq>2</ent_seq>
+<k_ele><keb>憂鬱</keb><ke_pri>ichi1</ke_pri></k_ele>
+<k_ele><keb>憂うつ</keb></k_ele>
+<r_ele><reb>ゆううつ</reb><re_pri>ichi1</re_pri></r_ele>
+<sense><pos>&adj-na;</pos><pos>&n;</pos><gloss>depression</gloss><gloss>melancholy</gloss></sense>
+<sense><gloss>gloom</gloss><s_inf>literary</s_inf></sense>
+</entry>
+<entry>
+<ent_seq>3</ent_seq>
+<r_ele><reb>コーヒー</reb><re_pri>gai1</re_pri></r_ele>
+<sense><pos>&n;</pos><misc>&uk;</misc><gloss>coffee</gloss></sense>
+</entry>
+</JMdict>

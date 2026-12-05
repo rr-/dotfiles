@@ -38,6 +38,8 @@ def get(
         )
     except requests.Timeout:
         raise FetchError(f"{_host(url)} timed out") from None
+    except requests.exceptions.SSLError:
+        raise FetchError(f"{_host(url)} has a bad certificate") from None
     except requests.ConnectionError:
         raise FetchError(f"can't reach {_host(url)}") from None
     if response.status_code == 404 and allow_404:
