@@ -39,6 +39,7 @@ class Ticket:
     # Not a leaf only for the change requests under it: drawn as a ticket,
     # not a group.
     only_mrs: bool = False
+    verb: str = ""  # its first recommended action that can run here (a)
 
     @property
     def percent(self) -> str:
@@ -95,6 +96,7 @@ class NowLine:
     run: str = ""  # the folded run it belongs to, while unfolded
     settled: bool = False  # nothing live in its ticket: folds with its group's
     kind: str = ""  # mr for a change request; a ticket otherwise
+    verb: str = ""  # its first recommended action that can run here (a)
 
     @property
     def remote(self) -> bool:

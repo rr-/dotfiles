@@ -67,6 +67,7 @@ def run(
     bury: Callable[[str, str, bool], str] | None = None,
     folds: Folds | None = None,
     sessions: Sessions | None = None,
+    actions: Actions | None = None,
 ) -> None:
     """Opens on the project list, or straight in a project; escape goes back up.
 
@@ -83,7 +84,9 @@ def run(
     ticket) lands a message, written in the editor, on the item for an
     agent and says what it did; facts(project, ticket) are a remote item's
     (name, value) rows for the panel's grid; sessions, when given, are
-    the strip at NOW's end and how g goes to one's window.
+    the strip at NOW's end and how g goes to one's window; actions,
+    when given, are each row's recommended actions, which a and A run
+    (see Actions).
     """
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError(
@@ -121,6 +124,7 @@ def run(
         bury=bury,
         folds=folds,
         sessions=sessions,
+        actions=actions,
     )
     if project is not None and tabs is not None:
         app.focus(project)
@@ -190,6 +194,27 @@ class Links:
         self.of, self.main, self.opener = of, main, opener
 
 
+class Actions:
+    """What a and A need: a row's recommended actions, the first to take
+    first (anything with verb, ready, unavailable, line() and action, whose
+    executor and how say what it is), and running a dispatch, draft or run
+    one. An open action's how is the view's own key, which a presses."""
+
+    def __init__(
+        self, of: Callable[[str, str], list[Any]], run: Callable[[Any], str]
+    ) -> None:
+        self.of, self.run = of, run
+
+
+def actions_text(found: list[Any], chosen: int | None = None) -> str:
+    """A row's actions as the panel shows them, numbered; chosen marked."""
+    lines = []
+    for at, choice in enumerate(found[:9], 1):
+        mark = "**›** " if chosen == at - 1 else ""
+        lines.append(f"{at}. {mark}{choice.line()}")
+    return "\n".join(lines)
+
+
 def links_text(found: list[Any], chosen: int | None = None) -> str:
     """A row's links as the panel shows them, numbered; chosen marked."""
     lines = []
@@ -230,11 +255,18 @@ class App:
         bury: Callable[[str, str, bool], str] | None = None,
         folds: Folds | None = None,
         sessions: Sessions | None = None,
+        actions: Actions | None = None,
     ) -> None:
         self.console, self.interval = console, interval
         # The sessions strip at NOW's end, as last listed.
         self.sessions = sessions
         self.strip: list[Strip] = []
+        # The row's actions: A's list and choice while open, and the one a
+        # or A chose while y is awaited.
+        self.actions = actions
+        self.choosing: list[Any] | None = None
+        self.choose_at = 0
+        self.confirming: Any = None
         # The row's links, and the O picker's list and choice while open.
         self.links = links
         self.link_cache: tuple[tuple[str, str], list[Any]] | None = None
@@ -510,6 +542,11 @@ class App:
 
     def note_now(self) -> str:
         project, ticket = self.current()
+        if self.choosing is not None:
+            return (
+                "**Which action?** a digit or Enter picks it, then y does it; "
+                "Esc closes\n\n" + actions_text(self.choosing, self.choose_at)
+            )
         if self.picking is not None:
             return (
                 "**Open which link?** a digit or Enter opens it, Esc closes\n\n"
@@ -574,6 +611,86 @@ class App:
         found, self.picking = self.picking, None
         if chosen is not None:
             self.open_link(found[chosen])
+
+    def actions_now(self) -> list[Any]:
+        project, ticket = self.current()
+        if self.actions is None or not project:
+            return []
+        try:
+            return self.actions.of(project, ticket)
+        except (OSError, ValueError, LookupError) as error:
+            self.message = str(error)
+            return []
+
+    def action_key(self, key: str) -> None:
+        """a asks to take the row's first action that can run; A lists them
+        all to pick one."""
+        found = self.actions_now()
+        if not found:
+            self.message = self.message or "no action on this row"
+        elif key == "A":
+            self.choosing, self.choose_at, self.message = found, 0, ""
+        else:
+            ready = [c for c in found if c.ready]
+            if ready:
+                self.ask_action(ready[0])
+            else:
+                self.message = f"{found[0].verb}: {found[0].unavailable}"
+
+    def ask_action(self, choice: Any) -> None:
+        if not choice.ready:
+            self.message = f"{choice.verb}: {choice.unavailable}"
+            return
+        project, ticket = self.current()
+        place = (
+            f"{project}/{ticket}"
+            if ticket and not project.startswith("@")
+            else ticket or project
+        )
+        arg = f" @{choice.arg}" if getattr(choice, "arg", "") else ""
+        self.confirming = choice
+        self.message = (
+            f"{choice.verb}{arg} {place}: {choice.action.what}? y does it,"
+            " any other key drops it"
+        )
+
+    def choose_key(self, key: str) -> None:
+        """In the A list: j and k move, a digit or Enter picks (y then does
+        it), any other key closes."""
+        assert self.choosing is not None
+        last = min(len(self.choosing), 9) - 1
+        if key in ("j", "down"):
+            self.choose_at = min(self.choose_at + 1, last)
+            return
+        if key in ("k", "up"):
+            self.choose_at = max(self.choose_at - 1, 0)
+            return
+        chosen = None
+        if key == "enter":
+            chosen = self.choose_at
+        elif key.isdigit() and 1 <= int(key) <= last + 1:
+            chosen = int(key) - 1
+        found, self.choosing = self.choosing, None
+        if chosen is not None:
+            self.ask_action(found[chosen])
+
+    def confirm_action(self, yes: bool) -> None:
+        """y does the chosen action: an open one by its key, the rest
+        through actions.run."""
+        assert self.confirming is not None and self.actions is not None
+        choice, self.confirming = self.confirming, None
+        if not yes:
+            self.message = "No action taken."
+            return
+        self.message = ""
+        if choice.action.executor == "open":
+            self.key(choice.action.how)
+            return
+        try:
+            self.message = self.actions.run(choice)
+        except (OSError, ValueError, LookupError) as error:
+            self.message = str(error)
+        self.next_refresh = 0
 
     def facts_now(self) -> list[tuple[str, str]]:
         project, ticket = self.current()
@@ -680,6 +797,8 @@ class App:
             return self.command_key(key)
         elif key == ":" and not typing:
             self.command = ""
+        elif self.confirming is not None:
+            self.confirm_action(key == "y")
         elif self.deleting:
             self.confirm_delete(project, key == "y")
         elif self.deleting_project:
@@ -690,6 +809,8 @@ class App:
             self.type_reason(project, key)
         elif self.picking is not None:
             self.pick_key(key)
+        elif self.choosing is not None:
+            self.choose_key(key)
         elif self.deciding:
             return self.decision_key(key)
         elif key == "?" and not typing:
@@ -744,6 +865,8 @@ class App:
             self.show_notes = not self.show_notes
         elif key in ("o", "O") and not typing and self.links is not None:
             self.link_key(key)
+        elif key in ("a", "A") and not typing and self.actions is not None:
+            self.action_key(key)
         elif view is None:
             return self.overview_key(key)
         elif key in ("C-j", "C-k") and not typing:

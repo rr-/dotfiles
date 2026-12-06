@@ -10,7 +10,18 @@ import subprocess
 import time
 from collections.abc import Callable
 
-from . import changes, config, links, messages, paths, reviews, sessions, tabs, tree
+from . import (
+    actions,
+    changes,
+    config,
+    links,
+    messages,
+    paths,
+    reviews,
+    sessions,
+    tabs,
+    tree,
+)
 from . import remote as rem
 from . import state as states
 from .model import TrackError
@@ -41,13 +52,23 @@ def now_lines(
 ) -> list[NowLine]:
     """NOW's lines in tree order: each group's tickets, each ticket's
     change requests after it."""
-    return lines_of(cfg, tree.groups(store, cfg, identity, buried))
+    return lines_of(cfg, tree.groups(store, cfg, identity, buried), verbs(store, cfg))
 
 
-def lines_of(cfg: config.Config, groups: list[tree.Group]) -> list[NowLine]:
+def verbs(store: Store, cfg: config.Config) -> Callable[[tree.Node], str]:
+    """A row's verb: its first recommended action that can run here."""
+    return lambda node: actions.top(store, cfg, node.project, node.ticket, node.state)
+
+
+def lines_of(
+    cfg: config.Config,
+    groups: list[tree.Group],
+    verb: Callable[[tree.Node], str] | None = None,
+) -> list[NowLine]:
     """Groups as lines; a ticket with nothing live in or under it is
     settled. Groups with nothing live at all go last and are never overdue.
-    Finished rows all show: the user buries them by hand."""
+    Finished rows all show: the user buries them by hand. verb(node), when
+    given, is the action each row shows."""
     lines = []
     active = [g for g in groups if any(n.state.live for n in g.nodes)]
     finished = [g for g in groups if g not in active]
@@ -95,6 +116,7 @@ def lines_of(cfg: config.Config, groups: list[tree.Group]) -> list[NowLine]:
                     own=node.state.own,
                     settled=settled,
                     kind=node.kind,
+                    verb=verb(node) if verb else "",
                 )
             )
     return lines
@@ -370,6 +392,7 @@ def tab_snapshot(
                     kind=node.kind,
                 )
             )
+    tickets = [with_verb(store, cfg, tab.name, t) for t in tickets]
     parents = {t.parent for t in tickets}
     groups = {t.parent for t in tickets if t.kind != "mr"}
     tickets = [
@@ -385,6 +408,15 @@ def tab_snapshot(
         total=total,
         decisions=tuple(decisions),
     )
+
+
+def with_verb(store: Store, cfg: config.Config, tab: str, ticket: Ticket) -> Ticket:
+    """A tab's row with its first recommended action, as NOW shows it."""
+    if ticket.whose is None or not ticket.whose.own:
+        return ticket
+    home, key = ticket.home or tab, ticket.key or ticket.id
+    verb = actions.top(store, cfg, home, key, ticket.whose)
+    return dataclasses.replace(ticket, verb=verb) if verb else ticket
 
 
 def tree_order(tickets: list[Ticket]) -> list[Ticket]:
@@ -464,7 +496,7 @@ def live_view(
     store: Store, project: str | None, refresh: float, buried: bool = False
 ) -> None:
     from . import show
-    from .tui.app import Links, Sessions, Tabs, run
+    from .tui.app import Actions, Links, Sessions, Tabs, run
     from .tui.model import Folds
 
     cfg = config.load()
@@ -542,7 +574,11 @@ def live_view(
         return looked[1]
 
     def catch_lines(tab: tabs.Tab) -> list[NowLine]:
-        return lines_of(cfg, tabs.catch_groups(store, cfg, tab.identity, remote.buried))
+        return lines_of(
+            cfg,
+            tabs.catch_groups(store, cfg, tab.identity, remote.buried),
+            verbs(store, cfg),
+        )
 
     def hand(name: str, agent: str) -> str:
         with store.atomic():
@@ -594,4 +630,10 @@ def live_view(
         bury=lambda name, ticket, down: bury_row(store, name, ticket, down),
         folds=Folds(paths.tui_state()),
         sessions=Sessions(strip, goto),
+        actions=Actions(
+            lambda name, ticket: actions.of_item(
+                store, cfg, messages.item_for(store, name, ticket)
+            ),
+            lambda choice: actions.run(store, cfg, choice),
+        ),
     )

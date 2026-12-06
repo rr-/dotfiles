@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
+import io
 import json
 import os
 from typing import Any
 
 import pytest
+from rich.console import Console
 
 from support import seed
 from track import actions, changes, config, messages
@@ -14,7 +17,11 @@ from track import remote as rem
 from track import state as states
 from track.adapters import gitlab
 from track.connectors import RemoteItem
+from track.live import now_lines, with_verb
 from track.model import TrackError
+from track.tui.app import Actions, App
+from track.tui.model import NowLine, Ticket
+from track.tui.render import PLAIN, NowTree, action_panel, task_table
 
 CFG = config.parse(
     {
@@ -248,3 +255,96 @@ def test_a_review_needs_a_range(store) -> None:
     assert review.verb == "review"
     assert review.unavailable == "no range or branch to review"
     assert actions.top(store, CFG, "demo", "a", actions.state_of(store, CFG, row)) == ""
+
+
+# The live view: the verb on the row, a and A.
+
+
+def app_with(found: list, ran: list):
+    console = Console(file=io.StringIO(), color_system=None, width=140, height=40)
+    app = App(
+        console,
+        1,
+        lambda: [],
+        lambda name: None,  # type: ignore[arg-type,return-value]
+        lambda name, ticket: "",
+        None,
+        None,
+        actions=Actions(lambda name, ticket: found, lambda c: ran.append(c) or "done"),
+    )
+    app.now_lines = [
+        NowLine("🔴⇥", "priv", "@priv-gitlab", "group/repo!12", "t", "1h", True)
+    ]
+    app.next_refresh = 1e18
+    return app
+
+
+MERGE = states.ACTIONS[("user", "merge")][0]
+RETRY, FIX = states.ACTIONS[("user", "ci")]
+
+
+def test_a_asks_then_y_runs_the_first_ready_action() -> None:
+    ran: list = []
+    blocked = actions.Choice(RETRY, 1, "read-only")
+    app = app_with([blocked, actions.Choice(FIX, 1)], ran)
+    app.key("a")
+    assert app.message.startswith("fix ci group/repo!12: hand the failed job")
+    assert ran == []
+    app.key("y")
+    assert [c.verb for c in ran] == ["fix ci"]
+    assert app.message == "done"
+    app.key("a")
+    app.key("n")
+    assert app.message == "No action taken." and len(ran) == 1
+
+
+def test_capital_a_lists_them_and_runs_the_one_picked() -> None:
+    ran: list = []
+    app = app_with([actions.Choice(RETRY, 1, "read-only"), actions.Choice(FIX, 1)], ran)
+    app.key("A")
+    listed = app.note_now()
+    assert "**Which action?**" in listed
+    assert "1. **›** retry: retry the pipeline (run) — unavailable: read-only" in listed
+    app.key("1")
+    assert app.message == "retry: read-only" and app.confirming is None
+    app.key("A")
+    app.key("j")
+    app.key("enter")
+    app.key("y")
+    assert [c.verb for c in ran] == ["fix ci"]
+
+
+def test_an_open_action_presses_its_key() -> None:
+    ran: list = []
+    answer = states.ACTIONS[("user", "ask")][0]
+    app = app_with([actions.Choice(answer, 1)], ran)
+    app.key("a")
+    app.key("y")
+    assert app.deciding and ran == []
+
+
+def test_now_shows_the_verb_at_the_end_of_a_red_row(store) -> None:
+    item(store, GITLAB, mr())
+    lines = now_lines(store, CFG, None)
+    found = [ln for ln in lines if ln.ticket == "group/repo!12"]
+    assert found and found[0].verb == "merge"
+    console = Console(file=io.StringIO(), color_system=None, width=120)
+    console.print(NowTree([], lines, 0, 20))
+    row = next(r for r in console.file.getvalue().splitlines() if "repo!12" in r)
+    assert row.rstrip().endswith("merge")
+    console = Console(file=io.StringIO(), color_system=None, width=60, theme=PLAIN)
+    console.print(action_panel(found[0]))
+    assert "a: merge (A: the others)" in console.file.getvalue()
+
+
+def test_a_tab_row_shows_its_verb(store) -> None:
+    seed(store, "demo", PLAN)
+    with store.atomic():
+        changes.ask(store, store.load("demo"), "Which way?", ticket="a")
+    leaf = Ticket("a", "", 0, "todo", "Write the cases", "M", True, False, 0, 1)
+    whose = actions.state_of(store, CFG, store.item(store.item_id("demo", "a")))
+    shown = with_verb(store, CFG, "demo", dataclasses.replace(leaf, whose=whose))
+    assert shown.verb == "answer"
+    console = Console(file=io.StringIO(), color_system=None, width=100)
+    console.print(task_table([shown]))
+    assert console.file.getvalue().splitlines()[0].rstrip().endswith("answer")

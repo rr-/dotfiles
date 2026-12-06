@@ -98,6 +98,14 @@ messages (on any item, in any tab)
                    item turns blue until an agent answers, and the
                    next session in its repository gets it
 
+actions (on any row, in any tab; the row's verb shows at its end)
+  a                do the row's recommended action, after y: open its
+                   review, answer it, retry or merge on the forge (a
+                   connector with write access), or hand it to the
+                   project's owner as a message that wakes her
+  A                list all of the row's actions, with why any can't
+                   run: j k, then a digit or Enter, then y
+
 links (on any row, in any tab; the notes panel lists them)
   o                open the row's main link: its own URL, else its most
                    pressing open PR or MR, else one attached by hand,

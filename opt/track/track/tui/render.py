@@ -175,7 +175,10 @@ def row(ticket: Ticket, collapsed: set[str]) -> tuple[Text, ...]:
             ticket.size if ticket.leaf else ticket.percent,
             style="track.dim",
         ),
-        Text(marks(ticket)),
+        Text.assemble(
+            marks(ticket, verb=False),
+            (f" {ticket.verb}" if ticket.verb else "", "track.error"),
+        ),
     )
 
 
@@ -194,8 +197,10 @@ def shown_id(ticket: Ticket) -> str:
     return ticket.key if ticket.id.startswith("@") else ticket.id
 
 
-def marks(ticket: Ticket) -> str:
-    return (ASKING if ticket.decision else "") + ("🗒" if ticket.notes else "")
+def marks(ticket: Ticket, verb: bool = True) -> str:
+    """Its decision and notes marks, then the verb a would run."""
+    found = (ASKING if ticket.decision else "") + ("🗒" if ticket.notes else "")
+    return found + (f" {ticket.verb}" if ticket.verb and verb else "")
 
 
 def badge(count: int) -> str:
@@ -532,13 +537,19 @@ class NowTree:
     height: int
     strip: list[Strip] = field(default_factory=list)
 
+    def act(self) -> int:
+        """The verb column's width: none while no row has a verb."""
+        return max(
+            (cell_len(line.verb) + 2 for line in self.now if line.verb), default=0
+        )
+
     def widths(self, width: int) -> tuple[int, int]:
         key = max(
             (key_text(self.now, i).cell_len for i in range(len(self.now))),
             default=KEY_MIN,
         )
         key = max(KEY_MIN, min(key, KEY_MAX))
-        fixed = 2 + GLYPH + 1 + 1 + 1 + STATE + 1 + APPR + 1 + AGE
+        fixed = 2 + GLYPH + 1 + 1 + 1 + STATE + 1 + APPR + 1 + AGE + self.act()
         title = width - fixed - key
         if title < TITLE_MIN:
             key = max(KEY_MIN, key - (TITLE_MIN - title))
@@ -557,6 +568,7 @@ class NowTree:
             cell(Text("Appr"), APPR, right=True),
             " ",
             cell(Text("Age"), AGE, right=True),
+            cell(Text("  a"), self.act()) if self.act() else "",
             style="track.dim",
         )
         text.stylize("underline", 2 + GLYPH + 1)
@@ -581,6 +593,9 @@ class NowTree:
             cell(Text(line.approvals, style="track.dim"), APPR, right=True),
             " ",
             cell(Text(line.age, style="track.dim"), AGE, right=True),
+            cell(Text(f"  {line.verb}", style="track.error"), self.act())
+            if self.act()
+            else "",
         )
 
     def __rich_console__(self, console: Console, options):
@@ -644,11 +659,14 @@ def now_summary(now: list[NowLine]) -> Text:
 
 
 def action_panel(line: NowLine) -> Panel | None:
-    """The red line's reason, boxed above its details."""
+    """The red line's reason, boxed above its details, with what a does."""
     if not line.counted or not line.why:
         return None
+    said = Text(f"• {line.why}", style="track.error")
+    if line.verb:
+        said.append(f"\n• a: {line.verb} (A: the others)", style="track.error")
     return Panel(
-        Text(f"• {line.why}", style="track.error"),
+        said,
         title=Text("Your move", style="track.error"),
         title_align="left",
         border_style="track.error",

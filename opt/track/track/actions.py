@@ -144,9 +144,9 @@ def choose(
             arg = found[0] if found else ""
             why = "" if arg else "no reviewer to suggest"
         return Choice(action, item, why, arg)
-    owner = owner_of(store, row)
     if action.verb == "implement":
         # Only a ticket nobody works on, while its owner is free.
+        owner = owner_of(store, row)
         if not owner or presence(store, owner) == "working":
             return None
     return Choice(action, item)
