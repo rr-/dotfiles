@@ -16,9 +16,11 @@ from typing import Any
 
 from ..config import Connector
 from ..connectors import RemoteItem
+from ..model import TrackError
 from .http import Client, Request
 
 API = "https://api.github.com/graphql"
+REST = "https://api.github.com"
 PR_URL = re.compile(r"https?://github\.com/([^/]+/[^/]+)/pull/(\d+)")
 WAYS = {
     "authored": "author:@me",
@@ -196,8 +198,6 @@ class Adapter:
         self.started = datetime.datetime.now(datetime.UTC)
 
     def query(self, text: str, variables: dict[str, Any]) -> dict[str, Any]:
-        from ..model import TrackError
-
         answer = self.http.post(API, {"query": text, "variables": variables}) or {}
         if answer.get("errors"):
             message = answer["errors"][0].get("message", "error")
@@ -269,3 +269,26 @@ class Adapter:
         pr = (data.get("repository") or {}).get("pullRequest")
         me = (data.get("viewer") or {}).get("login", "")
         return normalise(pr, me) if pr else None
+
+    # Writes: only the live view's run actions call these, after the
+    # user's y, and only through a connector with access = "write".
+
+    def pull(self, key: str) -> str:
+        if match := PR_URL.match(key):
+            repo, number = match.group(1), match.group(2)
+        else:
+            repo, _, number = key.partition("#")
+        if "/" not in repo or not number.isdigit():
+            raise TrackError(f"{key}: not a pull request")
+        return f"{REST}/repos/{repo}/pulls/{number}"
+
+    def merge(self, key: str, remote: dict[str, Any], arg: str = "") -> str:
+        """Merges the PR at the head the user saw, never a newer one."""
+        body = {"sha": remote["head_sha"]} if remote.get("head_sha") else {}
+        found = self.http.call("PUT", f"{self.pull(key)}/merge", body=body)[1] or {}
+        return "merged" if found.get("merged") else "merging"
+
+    def add_reviewer(self, key: str, remote: dict[str, Any], arg: str = "") -> str:
+        """Asks arg (a login) for a review."""
+        self.http.post(f"{self.pull(key)}/requested_reviewers", {"reviewers": [arg]})
+        return f"@{arg} asked to review"

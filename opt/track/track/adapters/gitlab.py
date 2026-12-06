@@ -23,6 +23,7 @@ from typing import Any
 
 from ..config import Connector
 from ..connectors import RemoteItem
+from ..model import TrackError
 from .http import Client, Request
 
 MR_URL = re.compile(r"https?://([^/]+)/(.+?)/-/merge_requests/(\d+)")
@@ -330,3 +331,44 @@ class Adapter:
             body=mr.get("description") or "",
             mr=data,
         )
+
+    # Writes: only the live view's run actions call these, after the
+    # user's y, and only through a connector with access = "write".
+
+    def mr_path(self, key: str, remote: dict[str, Any]) -> str:
+        project, iid = remote.get("project_id"), remote.get("iid")
+        if not (project and iid) and "!" in key:
+            project, _, iid = key.partition("!")
+        if not (project and str(iid).isdigit()):
+            raise TrackError(f"{key}: not a merge request")
+        encoded = urllib.parse.quote(str(project), safe="")
+        return f"{self.api}/projects/{encoded}/merge_requests/{iid}"
+
+    def merge(self, key: str, remote: dict[str, Any], arg: str = "") -> str:
+        """Merges the MR at the head the user saw, never a newer one."""
+        body = {"sha": remote["head_sha"]} if remote.get("head_sha") else {}
+        found = self.http.call("PUT", f"{self.mr_path(key, remote)}/merge", body=body)
+        return "merged" if (found[1] or {}).get("state") == "merged" else "merging"
+
+    def retry(self, key: str, remote: dict[str, Any], arg: str = "") -> str:
+        """Retries the failed jobs of the MR's newest pipeline."""
+        pipeline = remote.get("pipeline_id")
+        if not pipeline or not remote.get("project_id"):
+            raise TrackError(f"{key}: no pipeline to retry")
+        self.http.post(
+            f"{self.api}/projects/{remote['project_id']}/pipelines/{pipeline}/retry",
+            None,
+        )
+        return f"pipeline {pipeline} retried"
+
+    def add_reviewer(self, key: str, remote: dict[str, Any], arg: str = "") -> str:
+        """Adds arg (a username) to the MR's reviewers."""
+        users = self.http.get(f"{self.api}/users", {"username": arg}) or []
+        if not users:
+            raise TrackError(f"no GitLab user {arg}")
+        path = self.mr_path(key, remote)
+        mr = self.http.get(path) or {}
+        ids = [r["id"] for r in mr.get("reviewers") or []]
+        if users[0]["id"] not in ids:
+            self.http.call("PUT", path, body={"reviewer_ids": [*ids, users[0]["id"]]})
+        return f"@{arg} asked to review"

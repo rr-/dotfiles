@@ -421,3 +421,65 @@ def test_an_org_or_repos_connector_owns_only_its_own() -> None:
     anything = github.Adapter(connector("github"), "t", None)
     assert anything.owns("Cirno-Labs/opentouhou#441")
     assert not anything.owns("ENT-1")
+
+
+# Writes, behind the live view's run actions: only fakes answer them.
+
+
+def test_gitlab_merges_at_the_seen_head_and_retries_the_pipeline() -> None:
+    path = f"{API}/projects/5/merge_requests/12"
+    fake = Fake(
+        {
+            ("PUT", f"{path}/merge"): {"state": "merged"},
+            ("POST", f"{API}/projects/5/pipelines/77/retry"): {"id": 77},
+        }
+    )
+    lab = gitlab.Adapter(connector("gitlab"), "t", request=fake)
+    remote = {"project_id": 5, "iid": 12, "head_sha": "abc", "pipeline_id": 77}
+    assert lab.merge("group/repo!12", remote) == "merged"
+    assert lab.retry("group/repo!12", remote) == "pipeline 77 retried"
+    assert [c[:2] for c in fake.calls] == [
+        ("PUT", f"{path}/merge"),
+        ("POST", f"{API}/projects/5/pipelines/77/retry"),
+    ]
+    assert fake.calls[0][3] == {"sha": "abc"}
+    try:
+        lab.retry("group/repo!12", {"project_id": 5})
+    except TrackError as error:
+        assert "no pipeline" in str(error)
+    else:
+        raise AssertionError("retried without a pipeline")
+
+
+def test_gitlab_adds_a_reviewer_to_those_there() -> None:
+    path = f"{API}/projects/5/merge_requests/12"
+    fake = Fake(
+        {
+            ("GET", f"{API}/users"): [{"id": 9}],
+            ("GET", path): {"reviewers": [{"id": 4}]},
+            ("PUT", path): {},
+        }
+    )
+    lab = gitlab.Adapter(connector("gitlab"), "t", request=fake)
+    said = lab.add_reviewer("group/repo!12", {"project_id": 5, "iid": 12}, "ana")
+    assert said == "@ana asked to review"
+    assert fake.calls[0][2]["username"] == "ana"
+    assert fake.calls[-1] == ("PUT", path, {}, {"reviewer_ids": [4, 9]})
+
+
+def test_github_merges_and_asks_for_a_review() -> None:
+    pull = "/repos/o/r/pulls/3"
+    fake = Fake(
+        {
+            ("PUT", f"{pull}/merge"): {"merged": True},
+            ("POST", f"{pull}/requested_reviewers"): {},
+        }
+    )
+    hub = github.Adapter(connector("github"), "t", request=fake)
+    assert hub.merge("o/r#3", {"head_sha": "s"}) == "merged"
+    assert hub.add_reviewer("o/r#3", {}, "ana") == "@ana asked to review"
+    assert fake.calls == [
+        ("PUT", f"{pull}/merge", {}, {"sha": "s"}),
+        ("POST", f"{pull}/requested_reviewers", {}, {"reviewers": ["ana"]}),
+    ]
+    assert not hasattr(hub, "retry")
