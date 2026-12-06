@@ -482,3 +482,76 @@ def age_days(since: str, at: datetime.datetime | None = None) -> int | None:
     except ValueError:
         return None
     return ((at or datetime.datetime.now()) - then).days
+
+
+# Recommended actions (actions.py runs them)
+
+
+@dataclass(frozen=True)
+class Action:
+    """A verb a state implies, and how it is done. executor is one of
+    open (how is the live view's key that does it: R, ?, o), run (how is
+    the forge adapter's method, behind the connector's write access),
+    dispatch (how is the message the owner gets) and draft (a dispatch
+    asking the owner for a reply to post)."""
+
+    verb: str
+    executor: str
+    what: str  # for people: "merge it"
+    how: str = ""
+
+
+# state·reason → its actions, the one NOW shows first. A todo ticket's
+# implement is offered only while its project's owner is idle.
+ACTIONS: dict[tuple[str, str], tuple[Action, ...]] = {
+    (Word.USER, "review"): (
+        Action("review", "open", "open git review on the stored range", "R"),
+    ),
+    (Word.USER, "ask"): (Action("answer", "open", "answer it", "?"),),
+    (Word.USER, "ci"): (
+        Action("retry", "run", "retry the pipeline", "retry"),
+        Action(
+            "fix ci",
+            "dispatch",
+            "hand the failed job to the agent",
+            "The pipeline of {where} failed. Read the failed job's log and"
+            " fix it.{url}",
+        ),
+    ),
+    (Word.USER, "merge"): (Action("merge", "run", "merge it", "merge"),),
+    (Word.USER, "conflict"): (
+        Action(
+            "rebase",
+            "dispatch",
+            "hand the rebase to the agent",
+            "{where} conflicts with {target}. Rebase it, resolve the"
+            " conflicts and push.{url}",
+        ),
+    ),
+    (Word.USER, "reply"): (
+        Action(
+            "draft",
+            "draft",
+            "draft a reply to the thread",
+            "Draft a reply to the open thread on {where} and send it back as"
+            " your answer to this message. Do not post it.{url}",
+        ),
+    ),
+    (Word.USER, "reviewer"): (
+        Action("reviewer", "run", "pick a reviewer", "add_reviewer"),
+    ),
+    (Word.TODO, ""): (
+        Action("implement", "dispatch", "implement it", "Implement {where}: {title}."),
+    ),
+}
+# Any row with a URL can be opened in the browser, last.
+BROWSE = Action("browse", "open", "open it in the browser", "o")
+
+
+def actions_of(state: State) -> tuple[Action, ...]:
+    """The table's actions for a state; a todo's whatever its reason."""
+    if not state.own:
+        return ()
+    if state.word == Word.TODO:
+        return ACTIONS[(Word.TODO, "")]
+    return ACTIONS.get((state.word, state.reason), ())

@@ -6,6 +6,8 @@ A rules module may define:
         the state of a remote item, after core resolved it
     suggest_reviewers(store, row) -> list[str]
         whom to ask to review a change request
+    actions(row, state) -> list[state.Action]
+        actions beyond the core table's for an item (actions.py)
 
 Core works without any; deleting a plugin breaks nothing else.
 """
