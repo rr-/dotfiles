@@ -90,6 +90,7 @@ class NowLine:
     depth: int = 0
     why: str = ""  # its state's line for people
     review: bool = False  # ready for the user's review (👁)
+    replied: bool = False  # an agent's review reply to read (↩)
     merging: bool = False  # merging (🔀)
     own: bool = True  # False: a roll-up of what is under it, drawn dim
     more: int = 0  # siblings folded into this line
@@ -198,8 +199,10 @@ def hop(marked: list[int], at: int, forward: bool, count: int) -> int | None:
 
 
 def reviewable(ticket: Ticket) -> bool:
-    """Ready for the user's review (👁), as NOW counts it."""
-    return ticket.whose is not None and ticket.whose.review
+    """Ready for the user's review (👁) or with an agent's review reply
+    to read (↩): where ]r goes."""
+    found = ticket.whose
+    return found is not None and (found.review or found.replied)
 
 
 def step(visible: list[Ticket], index: int, by: int) -> str:

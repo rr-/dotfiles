@@ -1108,7 +1108,9 @@ class App:
         elif key in ("G", "end"):
             self.chosen = min(count - 1, last) if count else last
         elif key in ("]r", "[r"):
-            marked = [i for i, ln in enumerate(self.now_lines) if ln.review]
+            marked = [
+                i for i, ln in enumerate(self.now_lines) if ln.review or ln.replied
+            ]
             found = hop(marked, self.chosen, key == "]r", count or 1)
             if found is None:
                 self.message = "nothing ready for your review"

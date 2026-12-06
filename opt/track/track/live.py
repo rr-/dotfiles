@@ -112,6 +112,7 @@ def lines_of(
                     depth=node.depth,
                     why=why,
                     review=node.state.review,
+                    replied=node.state.replied,
                     merging=node.state.merging,
                     own=node.state.own,
                     settled=settled,

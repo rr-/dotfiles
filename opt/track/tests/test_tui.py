@@ -1100,7 +1100,7 @@ def test_bracket_r_jumps_between_reviews_unfolding_them() -> None:
         ticket("a"),
         ticket("g", leaf=False),
         dataclasses.replace(ticket("g1", "g", 1), whose=review),
-        ticket("b"),
+        dataclasses.replace(ticket("b"), whose=State(Word.USER, "read")),
         dataclasses.replace(ticket("c"), whose=review),
     ]
     view = View(Snapshot("p", tickets, 0, 5), selected="a", collapsed={"g"})
@@ -1110,6 +1110,9 @@ def test_bracket_r_jumps_between_reviews_unfolding_them() -> None:
     assert "g" not in view.collapsed
     for key in "]r":
         view.key(key)
+    assert view.selected == "b"  # a review reply to read (↩)
+    for key in "]r":
+        view.key(key)
     assert view.selected == "c"
     for key in "]r":
         view.key(key)
@@ -1117,6 +1120,6 @@ def test_bracket_r_jumps_between_reviews_unfolding_them() -> None:
     for key in "[r":
         view.key(key)
     assert view.selected == "c"
-    for key in "2]r":
+    for key in "3]r":
         view.key(key)
     assert view.selected == "c"

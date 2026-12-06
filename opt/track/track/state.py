@@ -87,6 +87,11 @@ class State:
         return self.own and self.word == Word.USER
 
     @property
+    def replied(self) -> bool:
+        """An agent's code review reply waits for the user to read."""
+        return self.word == Word.USER and self.reason == "read"
+
+    @property
     def review(self) -> bool:
         return self.counted and self.reason == REVIEW
 
