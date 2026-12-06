@@ -603,3 +603,34 @@ def test_an_agents_review_reply_is_the_users_to_read(store, tmp_path) -> None:
         {**REPLY, "id": "u2", "author": "me", "created": "2999-01-01T00:00:00Z"},
     )
     assert ticket_state(store, "a").word == "agent"
+
+
+def test_approving_every_commit_settles_replies_before_it(store, tmp_path) -> None:
+    # A thread on a commit dropped from the branch has no page in git
+    # review: its reply could never be seen, and stayed unread after the
+    # user approved everything.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    seed(store, "demo", PLAN, repos=[str(repo)])
+    changes.handoff(
+        store,
+        store.load("demo"),
+        "a",
+        "done",
+        next="review",
+        branch="pr/a",
+        range="main..pr/a",
+    )
+    ctx = reviews.Context(str(repo), str(repo), "pr/a")
+    reviews.append(store, ctx, {**COMMENT, "created": "2026-12-05T10:00:00Z"})
+    reviews.append(store, ctx, {**REPLY, "created": "2026-12-05T10:01:00Z"})
+    changes.set_status(store, store.load("demo"), "a", "agent", "work")
+    assert ticket_state(store, "a").reason == "read"
+    item = store.item_id("demo", "a")
+    store.event(item, "review_closed", {"repo": str(repo), "outcome": "reply"})
+    assert ticket_state(store, "a").reason == "read"  # not every commit
+    store.event(item, "review_closed", {"repo": str(repo), "outcome": "land"})
+    assert ticket_state(store, "a").reason != "read"
+    reviews.append(store, ctx, {**REPLY, "id": "r2", "created": "2999-01-01T00:00:00Z"})
+    assert ticket_state(store, "a").reason == "read"  # a reply after it counts

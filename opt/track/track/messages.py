@@ -20,6 +20,7 @@ Which sessions an item belongs to:
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import sqlite3
@@ -226,9 +227,18 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     """Items with code review replies the user has not seen: open threads
     whose newest message is an agent's that git review never drew on the
     user's screen (it marks a comment `seen` once shown; opening the
-    review is not reading it, and a resolved thread is dealt with). Each
+    review is not reading it, and a resolved thread is dealt with, as is
+    every reply before a close that approved every commit: a thread on a
+    commit dropped from the branch has no page to be seen on). Each
     item: how many, and the newest's time (UTC, as git review writes
     it)."""
+    signed: dict[int, str] = {}  # the last close with every commit approved
+    for item, at in store.db.execute(
+        "SELECT item, MAX(at) FROM events WHERE kind = 'review_closed'"
+        " AND json_extract(payload, '$.outcome') = 'land' GROUP BY item"
+    ):
+        local = datetime.datetime.fromisoformat(at)
+        signed[item] = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     found: dict[int, tuple[int, str]] = {}
     for item, author, at, record in store.db.execute(
         "SELECT t.item, m.author, m.at, m.record FROM threads t"
@@ -240,6 +250,8 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     ):
         if author in USER_AUTHORS or json.loads(record or "{}").get("seen"):
             continue
+        if at <= signed.get(item, ""):
+            continue  # approved after it: a thread on a dropped commit
         count, newest = found.get(item, (0, ""))
         found[item] = (count + 1, max(newest, at))
     return found

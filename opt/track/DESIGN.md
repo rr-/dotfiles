@@ -179,7 +179,9 @@ claim comes from `track_set`, `track_handoff` or a key in the live view.
 2. an agent's reply on one of its code review threads that the user has
    not seen, on a live claim → `user·read` ↩. git review marks a
    comment `seen` once it has drawn it on screen; opening the review is
-   not reading it. Answering or resolving the thread clears it too;
+   not reading it. Answering or resolving the thread clears it too, as
+   does closing a review that approves every commit, for the replies
+   before it (a thread on a dropped commit has no page to be seen on);
 3. a message of the user's waiting on an agent → `agent·reply`;
 4. a decision the user replied under → `agent·reply`;
 5. a live claim with a linked change request in a merge queue or on
