@@ -40,6 +40,8 @@ def age(since: str) -> str:
         then = datetime.datetime.fromisoformat(since)
     except ValueError:
         return ""
+    if then.tzinfo is not None:
+        then = then.astimezone().replace(tzinfo=None)
     seconds = (datetime.datetime.now() - then).total_seconds()
     for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
         if seconds >= size:

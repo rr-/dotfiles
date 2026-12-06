@@ -230,8 +230,8 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     review is not reading it, and a resolved thread is dealt with, as is
     every reply before a close that approved every commit: a thread on a
     commit dropped from the branch has no page to be seen on). Each
-    item: how many, and the newest's time (UTC, as git review writes
-    it)."""
+    item: how many, and the newest's time, local and naive like every
+    other state's since (git review writes UTC)."""
     signed: dict[int, str] = {}  # the last close with every commit approved
     for item, at in store.db.execute(
         "SELECT item, MAX(at) FROM events WHERE kind = 'review_closed'"
@@ -253,8 +253,19 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
         if at <= signed.get(item, ""):
             continue  # approved after it: a thread on a dropped commit
         count, newest = found.get(item, (0, ""))
-        found[item] = (count + 1, max(newest, at))
+        found[item] = (count + 1, max(newest, local_time(at)))
     return found
+
+
+def local_time(at: str) -> str:
+    """git review's UTC time (…Z) as track keeps times: local, naive."""
+    try:
+        moment = datetime.datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        return at
+    if moment.tzinfo is None:
+        return at
+    return moment.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def lines(store: Store) -> list[tuple[str, int, str, dict]]:

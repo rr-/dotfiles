@@ -495,6 +495,8 @@ def age_days(since: str, at: datetime.datetime | None = None) -> int | None:
         then = datetime.datetime.fromisoformat(since)
     except ValueError:
         return None
+    if then.tzinfo is not None:
+        then = then.astimezone().replace(tzinfo=None)
     return ((at or datetime.datetime.now()) - then).days
 
 

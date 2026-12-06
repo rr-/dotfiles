@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import io
 import json
 import os
@@ -580,6 +581,8 @@ def test_an_agents_review_reply_is_the_users_to_read(store, tmp_path) -> None:
     assert (found.word, found.reason) == ("user", "read")
     assert found.glyph() == "🔴↩"
     assert found.why == "a review reply to read in git review"
+    # Local and naive like every since: a UTC one crashed the live view's age.
+    assert datetime.datetime.fromisoformat(found.since).tzinfo is None
 
     # Opening and closing the review is not reading the reply.
     item = store.item_id("demo", "a")

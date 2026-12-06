@@ -1123,3 +1123,9 @@ def test_bracket_r_jumps_between_reviews_unfolding_them() -> None:
     for key in "3]r":
         view.key(key)
     assert view.selected == "c"
+
+
+def test_age_takes_a_time_with_a_zone() -> None:
+    from track import live
+
+    assert live.age("2000-01-01T00:00:00Z").endswith("d")
