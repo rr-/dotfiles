@@ -6,9 +6,10 @@
 [commit]
     gpgsign = false
 
-# gh's credential helper picks the token of the account named here, so
-# pushes from ~/work/wpp/ go out as the WPP account even while rr- is the
-# active gh account. Needs: gh auth login (as this user), then gh auth switch
-# back to rr-.
+# GitHub pushes from ~/work/wpp/ go out as the WPP account while rr- stays
+# the active gh account. `gh auth git-credential` only serves the active
+# account, so ask gh for this account's token directly. This runs before the
+# global gh helper, which comes after the includeIf lines.
 [credential "https://github.com"]
     username = laura-kurczewska-wppes
+    helper = "!f() { test \"$1\" = get || exit 0; echo username=laura-kurczewska-wppes; echo password=$(gh auth token --user laura-kurczewska-wppes); }; f"

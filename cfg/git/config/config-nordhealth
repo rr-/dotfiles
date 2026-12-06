@@ -3,3 +3,11 @@
     email = laura.kurczewska@nordhealth.com
     signingkey = 927A7D0527E029C78BFA041B0E8E7C6D14397C52
 
+# GitHub pushes from ~/work/nordhealth/ go out as the Nordhealth EMU account
+# while rr- stays the active gh account. `gh auth git-credential` only serves
+# the active account, so ask gh for this account's token directly. This runs
+# before the global gh helper, which comes after the includeIf lines.
+[credential "https://github.com"]
+    username = laura-kurczewska_nordh
+    helper = "!f() { test \"$1\" = get || exit 0; echo username=laura-kurczewska_nordh; echo password=$(gh auth token --user laura-kurczewska_nordh); }; f"
+
