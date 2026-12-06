@@ -184,9 +184,12 @@ class App(Draw, Notes):
                 "state.warning",
             )
 
-    def build_rows(self) -> None:
+    def build_rows(self, rewrap: bool = False) -> None:
         # The diff pane shows one page at a time: a commit's message, or one
-        # file. C-j and C-k walk the pages in tree order.
+        # file. C-j and C-k walk the pages in tree order. For a new width
+        # only messages and comments wrap again: a file's page without
+        # comments keeps its rows.
+        old_rows, old_spans = getattr(self, "rows", []), self.spans_of_files()
         self.rows: list[Row] = []
         self.pages: list[tuple[str, int]] = []
         self.spans: list[tuple[int, int]] = []
@@ -196,7 +199,8 @@ class App(Draw, Notes):
         shown = -1
 
         self.num_width = max(3, len(str(max_line_number(self.files))))
-        self.place_threads()
+        if not rewrap:
+            self.place_threads()
         noted_lines: dict[int, set[tuple[int, int]]] = {}
         for fi, hi, li in self.at_line:
             noted_lines.setdefault(fi, set()).add((hi, li))
@@ -220,6 +224,12 @@ class App(Draw, Notes):
         for fi, f in enumerate(self.files):
             add_commits(f.commit)
             self.file_rows.append(len(self.rows))
+            if rewrap and fi not in noted_lines and fi not in self.at_file:
+                lo, hi = old_spans[fi]
+                self.file_page[fi] = add_page(
+                    "file", fi, old_rows[lo : hi + 1]
+                )
+                continue
             rows = [Row("file", fi), *self.file_notes(fi)]
             if f.path not in self.folded:
                 rows += [Row("meta", fi, text=m) for m in f.meta]
@@ -233,6 +243,14 @@ class App(Draw, Notes):
                             rows += self.line_notes(fi, hi, li)
             self.file_page[fi] = add_page("file", fi, rows)
         add_commits(len(self.commits) - 1)
+
+    def spans_of_files(self) -> dict[int, tuple[int, int]]:
+        """Each file's rows now, by the file."""
+        spans = getattr(self, "spans", [])
+        return {
+            fi: spans[page]
+            for fi, page in getattr(self, "file_page", {}).items()
+        }
 
     def message_rows(self, ci: int) -> list[Row]:
         commit = self.commits[ci]
@@ -275,7 +293,7 @@ class App(Draw, Notes):
         lo = self.spans[page][0]
         cur, top = self.cur - lo, self.top - lo
         self.wrap_width = width
-        self.build_rows()
+        self.build_rows(rewrap=True)
         lo, hi = self.spans[page]
         self.cur = min(lo + cur, hi)
         self.top = min(lo + top, hi)
