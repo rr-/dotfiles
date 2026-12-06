@@ -581,17 +581,21 @@ def test_an_agents_review_reply_is_the_users_to_read(store, tmp_path) -> None:
     assert found.glyph() == "🔴↩"
     assert found.why == "a review reply to read in git review"
 
-    # A review of another branch shows other threads: still unread.
-    store.event(store.item_id("demo", "b"), "review_opened", {"repo": str(repo)})
+    # Opening and closing the review is not reading the reply.
+    item = store.item_id("demo", "a")
+    store.event(item, "review_opened", {"repo": str(repo)})
+    store.event(item, "review_closed", {"repo": str(repo)})
     assert ticket_state(store, "a").reason == "read"
-    store.event(store.item_id("demo", "a"), "review_opened", {"repo": str(repo)})
+    # git review marks it seen once it drew it on screen.
+    reviews.append(store, ctx, {"id": done["id"], "seen": "2026-12-06T14:00:00Z"})
     assert ticket_state(store, "a").word == "agent"
 
-    # git review writes whole seconds; keep the next reply clearly later.
-    store.db.execute(
-        "UPDATE events SET at = '2000-01-01T00:00:00' WHERE kind = 'review_opened'"
-    )
     reviews.reply(store, done["id"], "and more")
+    assert ticket_state(store, "a").reason == "read"
+    # Resolving the thread deals with it, as answering does.
+    reviews.append(store, ctx, {"id": "c1", "status": "resolved"})
+    assert ticket_state(store, "a").word == "agent"
+    reviews.append(store, ctx, {"id": "c1", "status": "open"})
     assert ticket_state(store, "a").reason == "read"
     reviews.append(
         store,

@@ -20,7 +20,6 @@ Which sessions an item belongs to:
 
 from __future__ import annotations
 
-import datetime
 import json
 import re
 import sqlite3
@@ -224,27 +223,22 @@ USER_AUTHORS = ("me", "user")  # git review writes "me"
 
 
 def unread(store: Store) -> dict[int, tuple[int, str]]:
-    """Items with code review replies the user has not seen: threads whose
-    newest message is an agent's and came after git review last opened or
-    closed on that item (a review of another branch shows other threads).
-    Each item: how many, and the newest's time (UTC, as git review
-    writes it)."""
-    seen: dict[int, str] = {}
-    for item, at in store.db.execute(
-        "SELECT item, MAX(at) FROM events"
-        " WHERE kind IN ('review_opened', 'review_closed') GROUP BY item"
-    ):
-        local = datetime.datetime.fromisoformat(at)
-        seen[item] = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Items with code review replies the user has not seen: open threads
+    whose newest message is an agent's that git review never drew on the
+    user's screen (it marks a comment `seen` once shown; opening the
+    review is not reading it, and a resolved thread is dealt with). Each
+    item: how many, and the newest's time (UTC, as git review writes
+    it)."""
     found: dict[int, tuple[int, str]] = {}
-    for item, author, at in store.db.execute(
-        "SELECT t.item, m.author, m.at FROM threads t"
+    for item, author, at, record in store.db.execute(
+        "SELECT t.item, m.author, m.at, m.record FROM threads t"
         " JOIN messages m ON m.thread = t.id"
-        " WHERE t.kind = 'code' AND t.item IS NOT NULL AND m.id = ("
+        " WHERE t.kind = 'code' AND t.status = 'open' AND t.item IS NOT NULL"
+        " AND m.id = ("
         "  SELECT n.id FROM messages n WHERE n.thread = t.id"
         "  ORDER BY n.at DESC, n.id DESC LIMIT 1)"
     ):
-        if author in USER_AUTHORS or at <= seen.get(item, ""):
+        if author in USER_AUTHORS or json.loads(record or "{}").get("seen"):
             continue
         count, newest = found.get(item, (0, ""))
         found[item] = (count + 1, max(newest, at))

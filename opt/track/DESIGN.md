@@ -177,9 +177,9 @@ claim comes from `track_set`, `track_handoff` or a key in the live view.
 
 1. an open decision about it → `user·ask`;
 2. an agent's reply on one of its code review threads that the user has
-   not seen (newer than git review last opening or closing on this
-   item), on a live claim → `user·read` ↩, until the user opens the
-   review or answers;
+   not seen, on a live claim → `user·read` ↩. git review marks a
+   comment `seen` once it has drawn it on screen; opening the review is
+   not reading it. Answering or resolving the thread clears it too;
 3. a message of the user's waiting on an agent → `agent·reply`;
 4. a decision the user replied under → `agent·reply`;
 5. a live claim with a linked change request in a merge queue or on
