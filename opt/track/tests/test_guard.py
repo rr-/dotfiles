@@ -84,7 +84,7 @@ class GuardTests(unittest.TestCase):
     def test_the_user_can_run_admin_commands(self) -> None:
         admin = {"TRACK_ADMIN": "1"}
         for command in (
-            f"track import-plans ~/plans && cp {DB} /tmp/x.sqlite",
+            f"track sync && cp {DB} /tmp/x.sqlite",
             f"sqlite3 {DB} 'UPDATE items SET state = 1'",
         ):
             self.assertTrue(denied("Bash", command=command), command)
@@ -94,7 +94,7 @@ class GuardTests(unittest.TestCase):
 
     def test_only_the_user_turns_admin_on(self) -> None:
         for command in (
-            "TRACK_ADMIN=1 track import-plans",
+            "TRACK_ADMIN=1 track sync",
             "export TRACK_ADMIN=1",
             "env TRACK_ADMIN=1 claude",
             "docker run -e TRACK_ADMIN claude",

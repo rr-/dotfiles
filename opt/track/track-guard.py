@@ -10,8 +10,8 @@ mv, cp, redirects, tee, python and the like. `track` itself and
 
 Also denies setting TRACK_ADMIN, in a command or in a file outside
 track's own source: when the user starts a session with TRACK_ADMIN=1,
-the guard lets everything through (one-off admin work such as
-`track import-plans`), so only the user sets it.
+the guard lets everything through (one-off admin work such as a
+repair), so only the user sets it.
 """
 
 import json

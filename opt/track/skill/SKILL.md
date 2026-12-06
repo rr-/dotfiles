@@ -161,7 +161,7 @@ files) are blocked by a hook: no `sqlite3` writes, no Edit, `rm`, `mv` or
 redirects there. Reading with `sqlite3 -readonly` is fine. Prose in a
 project's plan (decisions, "Now", process) is the user's to edit from the
 live view (`E`); when it must change, tell the user what to change.
-Admin work the hook blocks (a one-off `track import-plans`, a repair) runs
+Admin work the hook blocks (a repair, say) runs
 only in a session the user started with `TRACK_ADMIN=1`; never set it
 yourself, ask.
 

@@ -1,13 +1,12 @@
 """The track command: the live view in a terminal, terse text when piped.
 
-The command line only reads, but for import-plans. Changes come from the
+The command line only reads. Changes come from the
 live view's keys and from the MCP server, both through track.changes.
 
   track [project]           live view, or terse text when piped
   track --here [PATH]       what the SessionStart hook prints
   track now [-i ID] [--all] your red items, one line each
   track log PROJECT         the project's change events, newest first
-  track import-plans [PATH] [--dry-run]   bring the old track's plans repo over
   track inbox SEEN          decision answers, replies and code review since SEEN
   track inbox --session [ID]  the same for one agent session (no ID: a hook)
   track wait [--session ID] [--detach]   wake an idle agent with its news
@@ -69,13 +68,6 @@ def log_command(argv: list[str]) -> None:
     store = Store()
     store.project_row(a.project)
     print("\n".join(store.log(a.project, a.n)) or "no changes yet")
-
-
-@command("import-plans")
-def import_command(argv: list[str]) -> None:
-    from . import importer
-
-    importer.main(argv)
 
 
 @command("import-dashgpt")
