@@ -2,7 +2,7 @@
 
 dashgpt                    track
 list_work_actions          track_work_actions
-list_actions               track_actions
+list_actions               track_tasks
 propose_action             track_action_propose
 set_action_status          track_action_status
 add_note                   track_item_note
@@ -98,7 +98,7 @@ def register(server: FastMCP, store: Store) -> None:
         }
 
     @server.tool(annotations=READ_ONLY)
-    def track_actions(
+    def track_tasks(
         status: ActionStatus | None = "proposed", key: str | None = None
     ) -> dict[str, Any]:
         """Flagged tasks and their detail; status=None includes resolved ones."""

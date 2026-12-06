@@ -149,6 +149,19 @@ class RemoteToolTests(unittest.TestCase):
         result = asyncio.run(mcp.server.call_tool(name, args))
         return result[1] if isinstance(result, tuple) else result
 
+    def test_track_actions_lists_what_can_be_actioned(self) -> None:
+        one = str(self.call("track_actions", id="!12"))
+        self.assertIn("🔴✗ repo!12  pipeline failed", one)
+        self.assertIn(
+            "1. retry: retry the pipeline (run) — unavailable: nh-gitlab has read"
+            " access, not write",
+            one,
+        )
+        self.assertIn("2. fix ci: hand the failed job to the agent (dispatch)", one)
+        self.assertIn("2. fix ci", str(self.call("track_actions")))
+        # Listing never runs one: nothing waits on an agent.
+        self.assertNotIn("m1", str(self.call("track_now", everything=True)))
+
     def test_reads_bury_and_sync(self) -> None:
         text = self.call("track_now")
         self.assertIn("🔴✗ nh    repo!12  pipeline failed", str(text))
@@ -188,7 +201,7 @@ class NordhealthToolTests(RemoteToolTests):
         self.assertIn("task_flagged", kinds)
         self.assertIn("check_pipeline", kinds)
         self.call("track_action_status", action_id="t1", status="done")
-        self.assertEqual(self.call("track_actions")["total"], 0)  # type: ignore[index]
+        self.assertEqual(self.call("track_tasks")["total"], 0)  # type: ignore[index]
         with self.assertRaises(ToolError):
             self.call("track_nudge", keys=["!12"], waiting_for="ian")
         cleared = self.call(

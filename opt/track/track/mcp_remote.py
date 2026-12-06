@@ -13,7 +13,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from . import config, links, reviews, show, sync
+from . import actions, config, links, messages, reviews, show, sync, tree
 from . import remote as rem
 from . import state as states
 from .live import now_lines
@@ -36,7 +36,8 @@ INSTRUCTIONS = (
     "sync and returns at once, track_refresh fetches one item now. Link an "
     "MR to its ticket with track_link when the keys don't; bury an item "
     "the user does not want to see until it changes remotely. Nothing here "
-    "writes to a remote. Answer the user's git review comments with "
+    "writes to a remote: track_actions lists what can be actioned (merge, "
+    "retry, hand to an agent), and only the user runs those. Answer the user's git review comments with "
     "track_review_reply (never resolve them; the user does)."
 )
 
@@ -86,6 +87,41 @@ def register(server: FastMCP, store: Store) -> None:
             if everything or ln.counted
         ]
         return "\n".join(out) or "nothing waits on the user"
+
+    @server.tool(annotations=READ_ONLY)
+    def track_actions(id: str | None = None, identity: str | None = None) -> str:
+        """What can be actioned: one item's recommended actions (id is
+        project/ticket or a remote key), or those of every red or todo row
+        of NOW. Each names its executor (open, run, dispatch, draft) and
+        why it can't run here. Only a list: the user runs one from the
+        live view (a, A), or you do the work yourself."""
+        config_ = cfg()
+        if id:
+            row = rem.resolve_item(store, id)
+            state = actions.state_of(store, config_, row)
+            found = [(state, messages.where(row), row)]
+        else:
+            found = [
+                (
+                    n.state,
+                    n.label or n.ticket,
+                    messages.item_for(store, n.project, n.ticket),
+                )
+                for g in tree.groups(store, config_, identity)
+                for n in g.nodes
+                if n.state.own and (n.state.counted or n.state.word == "todo")
+            ]
+        out = []
+        for state, where, row in found:
+            choices = actions.of_item(store, config_, row, state)
+            if not id and all(c.verb == "browse" for c in choices):
+                continue
+            head = f"{state.glyph(config_.identity(row['identity']))} {where}"
+            out.append(f"{head}  {state.why}".rstrip())
+            out += [f"  {at}. {c.line()}" for at, c in enumerate(choices, 1)]
+            if not choices:
+                out.append("  nothing to do from here")
+        return "\n".join(out) or "nothing to action"
 
     @server.tool(annotations=READ_ONLY)
     def track_items(

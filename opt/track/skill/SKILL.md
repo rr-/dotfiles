@@ -131,9 +131,21 @@ track_refresh key               fetch one item now (10 s at most), or start trac
 track_link a b [title] [remove] link an item (key or project/ticket) with another
                                 or any URL (PR, issue, CI run, doc); the user's o opens it
 track_bury key [reason] / track_unbury key   hide an item until it changes remotely
+track_actions [id]              what can be actioned: one item's recommended actions,
+                                or every red or todo row's in NOW
 ```
 
-With the nordhealth rules: `track_work_actions` is what to do next;
+`track_actions` only lists. Each action names its executor: `open` (git
+review, the decision panel, the browser), `run` (one forge command such as
+merge or retry, only through a connector with write access), `dispatch` (a
+message for the project's owner) or `draft` (a dispatch asking the owner
+for a reply draft). The user runs one from the live view (`a`, `A`, then
+`y`); you never run them, but you may do the work an action names yourself
+("hand the rebase to the agent": rebase it). A message one lands on your
+item arrives like any other (below).
+
+With the nordhealth rules: `track_work_actions` is what to do next,
+`track_tasks` the tasks flagged with `track_action_propose`;
 `track_reviewers` whom to ask; before any nudge, `track_may_nudge` right
 before sending, send only after the user's OK, then `track_nudge`. Nothing
 here sends, merges or comments on a forge.
