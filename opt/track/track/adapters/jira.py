@@ -1,5 +1,5 @@
 """Jira (wpp): deferred until the user settles how track may reach it
-(DESIGN §8 Q1: an API token, or only the browser and Atlassian's MCP).
+(DESIGN.md §16: an API token, or only the browser and Atlassian's MCP).
 
 TODO: issues by `discover` JQL (assignee = currentUser() AND updated >=
 cursor), normalised like Linear's, keys by the connector's `keys`.

@@ -442,7 +442,7 @@ def item_repo(store: Store, item: int) -> list[str]:
 # Opening and closing a review
 
 # A review's comments and verdicts move nothing while it is open; its
-# close does, by the rules below (REDESIGN section 8). Covered is git
+# close does, by the rules below (DESIGN.md §10). Covered is git
 # review's own word: every commit approved at its diff as it is now.
 BUNDLED = ("id", "text", "path", "line", "line_text", "commit_title", "reply_to")
 

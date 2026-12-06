@@ -7,7 +7,7 @@
 # from there: cwd -> identity -> project (whose repos hold the folder) ->
 # item (the branch: a branch link, a ticket id equal to the branch's last
 # part, or an item that opens with the branch name).
-#   short          the name in the live view's filter bar (Tab, 1 2 3, 0 = all)
+#   short          the short name NOW shows beside an item
 #   dirs           folders that belong to it
 #   states         the statuses that apply; leave one out to switch it off
 #   glyphs         marks shown for it; review is 💋 for private, 👁 elsewhere

@@ -68,7 +68,7 @@ access = "read"
 token_cmd = "gh auth token --user laura-kurczewska-wppes"
 discover = ["authored", "assigned", "review_requested"]
 
-# Deferred: Jira for wpp waits on how track may reach it (DESIGN §8 Q1).
+# Deferred: Jira for wpp waits on how track may reach it (DESIGN.md §16).
 # [connector.wpp-jira]
 # identity = "wpp"
 # kind = "jira"

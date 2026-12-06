@@ -1,10 +1,10 @@
-"""The Stop hook that keeps status from drifting (DESIGN §3b, layer 3).
+"""The Stop hook that keeps status from drifting (DESIGN.md §15).
 
 Claude Code runs it when the agent ends a turn, with the hook's JSON on
 stdin. It finds the session's item (cwd → identity → project → branch) and
-blocks the stop once when the item is wip, this turn made commits on its
-branch or wrote a note, and no claim event (handoff, status, ask,
-answer) came after them. The agent then has to say whose move it is. With
+blocks the stop once when the item is the agent's, this turn made
+commits on its branch or wrote a note, and no claim event (handoff,
+status, ask, answer) came after them. The agent then has to say whose move it is. With
 stop_hook_active set it already blocked this turn, so it lets go.
 
 It only reads; anything unexpected lets the stop through.
