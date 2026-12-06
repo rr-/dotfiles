@@ -254,7 +254,11 @@ def tab_snapshot(
             )
         done, total = done + inner.done, total + inner.total
         decisions += inner.decisions
-    for group in tabs.project_matches(store, cfg, tab.projects or (tab.name,), buried):
+    found = tabs.project_matches(store, cfg, tab.projects or (tab.name,), buried)
+    if tab.identity and tab.name == tabs.catch_name(tab.identity):
+        # The misc project is its identity's catch-all as well.
+        found += tabs.catch_groups(store, cfg, tab.identity, buried)
+    for group in found:
         head = f"@{group.name}"
         if not group.nodes:
             continue

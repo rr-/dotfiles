@@ -84,3 +84,28 @@ class HeadingTests(unittest.TestCase):
         shown = fold(lines, set())
         self.assertEqual([ln.text for ln in shown], ["live", "done", "mr", "done"])
         self.assertFalse(any("…" in ln.text for ln in shown))
+
+
+def test_a_project_named_like_the_catch_all_is_one_tab_holding_both(store) -> None:
+    # The user asked to move a ticket "to misc": the catch-all tab, which
+    # had no plan. A misc project now is that tab, plan and stray items.
+    from test_remote import CFG, GITLAB, mr
+
+    from support import seed
+    from track import live
+    from track import remote as rem
+    from track import tabs as tabs_
+
+    seed(
+        store,
+        "nordhealth",
+        "# nordhealth\n\n| id | parent | item | size | status |\n"
+        "|---|---|---|---|---|\n| odd-job | | Odd | S | todo |\n",
+    )
+    store.db.execute("UPDATE items SET identity = 'nordhealth'")
+    rem.write(store, CFG, GITLAB, mr(12))  # claimed by no project
+    found = [t for t in tabs_.tabs(store, CFG) if t.name == "nordhealth"]
+    assert [t.kind for t in found] == ["project"]
+    ids = [t.id for t in live.tab_snapshot(store, CFG, found[0]).tickets]
+    assert "odd-job" in ids
+    assert "@group/repo!12" in ids

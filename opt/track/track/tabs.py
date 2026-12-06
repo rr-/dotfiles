@@ -181,6 +181,8 @@ def tabs(store: Store, cfg: Config, buried: bool = False) -> list[Tab]:
                 )
             )
         catch = catch_name(identity)
+        if any(t.name == catch and t.kind == "project" for t in out):
+            continue  # a project of the catch-all's name holds its items too
         out.append(
             Tab(
                 catch,
