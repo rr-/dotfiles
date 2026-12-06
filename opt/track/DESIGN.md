@@ -1,328 +1,899 @@
-# track: one board for all of your work, kept small
+# track
 
-A proposal for merging track, dashgpt and the plans repo into one tool, and rebuilding git review's storage underneath it. It should take about 10 minutes to read.
+One board for all of the user's work: local plans that agents row, and
+the tickets and merge requests of the forges the user works on. It keeps
+one sqlite file, derives whose move each item is from what it knows, and
+tells the agents what concerns them without anyone relaying it.
 
-**In short:** one sqlite file, three identities, and four nouns (identity, item, event, thread). The colours mean "whose move it is" and are worked out from events, never typed in. Sync runs in a background process and nothing waits on it. git review keeps its screen and keys. The colours come with one "why" mark, so you can see *what* your move is.
+Two programs draw on the store: the track live view (with its MCP server
+for agents) and git review (`bin/util/git-review`, `opt/diffview`). The
+forges are connectors. The bus between agents and track is the store's
+`events` table plus the harnesses' hooks; there is no daemon.
 
 ---
 
-## 1. What each tool is really for
+## 1. Purpose and use cases
 
-| tool | what it really is | keep | drop |
+track is for work that outlives one session or one pull request: a game
+port, a module spread over several PRs, an agent chain, a feature with a
+round of headers. Bug fixes, one-offs and small PRs are not tracked; at
+most they are a line in a tracked ticket's note.
+
+What it has to do, and where each is met:
+
+| use case | section |
+|---|---|
+| Work grouped by Linear project with its due date, one tab per identity's catch-all; private work per plan | 9 |
+| Workstreams apart: a tab per top-level project, new tabs at will, a project never in two tabs | 6, 9 |
+| Trees of any depth, foldable | 6, 9 |
+| One state per item, the same dot everywhere; others' MRs never counted as the user's | 5 |
+| Ready for review and merging visible at once and distinctly | 5.6 |
+| The "needs you now" count matches the red dots | 5.5 |
+| The board is never stale after an agent acts | 12.1 |
+| What each agent session is doing, without changing the tmux layout | 9.3 |
+| Links on every item; `o` opens them anywhere | 8 |
+| No resync when a sync ran recently | 7.2 |
+| Review in git review: comments go back to the agent, a clean approval lands unless a worker is on it | 10 |
+| Recommended actions: retry a pipeline, merge, hand a rebase to the agent | 13 |
+| Plain-language commands to agents: start a project in its own tab, retire it, hand it over | 6, 14 |
+| Agents have full power over plans; only deletes ask | 14 |
+| A mechanical bus: nothing relies on an LLM remembering or on the user relaying | 12 |
+
+The two agents are named by `TRACK_AGENT`: `kuu` (Claude Code, under
+`~/.claude` and `~/.claude-nh`) and `koko` (Codex). Without the variable
+a session takes its harness's default name (`sessions.AGENTS`).
+
+---
+
+## 2. Store and events
+
+One sqlite file, `~/.config/track/inbox.sqlite`, in WAL mode. Writes go
+in short transactions; `Store.atomic()` groups several into one, and
+every MCP tool call is one transaction. Readers never wait on the
+writer.
+
+| table | holds |
+|---|---|
+| `items` | projects, local tickets, remote tickets, change requests; one row each |
+| `events` | append-only: everything that happened to an item |
+| `links` | item to item, branch or URL, and how the link was found |
+| `threads`, `messages` | decisions (q12), git review's code threads, messages on items, with their talk |
+| `sync_state` | each connector's cursor, last success and last error |
+| `sessions` | one row per agent session (section 12.3) |
+| `meta` | schema version and small facts such as when the last sync finished |
+
+**Events replace history.** The old store was a git repository of
+markdown plans that took hundreds of commits a day, each one an event
+dressed up as a document version. Now every change is an event row:
+`status`, `handoff`, `note`, `add`, `edit`, `move`, `place`, `link`,
+`ask`, `reply`, `message`, `bury`, `retire`, `observe` (a sync seeing a
+remote change), `review_*`, `action`, and one `change` event per tool
+call saying what it did. `track log PROJECT` prints them. A ticket's notes are its note
+and handoff events, newest first.
+
+**Nothing derived is stored.** State, parents, roll-ups, counts and
+links are worked out on read (sections 5, 6, 8). One function per
+question means no two views can disagree. The live view reloads once a
+second; about 500 items resolve well within that. If a redraw ever gets
+slow, cache per database version before storing derived state.
+
+**Backups.** The first run of each day copies the file with `VACUUM
+INTO` to `~/.config/track/backups/inbox-YYYY-MM-DD.sqlite` and drops
+copies older than 14 days. No cron, no git, no off-machine copy.
+
+---
+
+## 3. Items and kinds
+
+| kind | source | truth | who changes it |
 |---|---|---|---|
-| **track** (`~/work/priv/track`) | A **planner with rules for agents** on big local work. It keeps two-level plans, sizes, a wip limit of 3, growth caps, proposals, and replans that need your approval. The MCP tools are a contract that stops agents from bloating your plans (`opt/track/skill/SKILL.md`, rules section). Decisions (`track/decisions.py`) are threads, and each has a "who spoke last" ball. | The plan rules, the vim-style live view, decisions as threads, the inbox. | Markdown and git as the store. |
-| **plans repo** | track's storage. It has 8,455 commits. In the last week, `status` made 1,087 commits, `handoff` 826, and `decision` + `reply` + `ask` about 400. **Every one of those is an event, not a version of a document.** Git is the wrong tool for an event log. | Its content, imported once. | The repo as a live store, and the GitHub mirror. |
-| **dashgpt** (`~/work/nordhealth/dashgpt`) | A **cache of remote state plus a ball calculator** for work at your employer. Its best idea is that the colour is *derived* from an append-only `history_items` log (nudged, nudge_cleared, addressing…; see README "Work queue" and `work_queue.py:history_status`). Everything else is GitLab and Linear plumbing (`ticket_status.py`, 2.7k lines), plus rules that only Nordhealth has (`reviewer_routing.py`: code-owner gate, the Slack rotation). | The derived ball, MR state (pipeline, approvals, threads waiting on you), the GitLab and Linear fetch code, nudge records. | STATUS.md, the PANIC level, blocking `sync` (`mcp_server.py:621`, a subprocess with a 180 s timeout), the sqlite file committed to git, and the "advance/orchestrator" idea (`ORCHESTRATOR_PROPOSAL.md`). |
-| **git review** (`bin/util/git-review`, `opt/diffview`) | A **code-anchored conversation** with whoever fixes the commits. Comments survive a rebase because they are anchored by title, path and line text. Verdicts are per commit and per file. The `review_inbox.py` hook feeds your comments to the agent. | **The whole UI and its keys, unchanged** (your call, and the right one). | Only the private JSONL file, eventually (see §5). |
-| **Claude Code chat** | The quickest place to ask and answer, and the only place where it is gone afterwards. | Chat for questions that block the current session. | — |
+| project | local | track | agents (`track_new`, `track_owner`, `track_retire`), the user |
+| local ticket | local | track | agents through MCP, the user through the live view |
+| remote ticket (Linear issue, later Jira) | a connector | the remote | sync only; track adds events (nudges, tasks, notes, burial, placement) |
+| change request (GitLab MR, GitHub PR) | a connector | the remote | sync only, as above |
 
-### Where they overlap or clash
+A project is an item too: its row holds its plan prose, column order,
+repositories and owner. A local ticket has a slug (`stage-1`), a title
+of at most 100 characters, a size (`S`, `S–M`, `M`, `M–L`, `L`, `L–XL`,
+`XL`), a position among its siblings, an origin, a one-to-three line
+status note, and any extra plan columns the project keeps. A remote item
+keeps the normalised remote state as JSON (`items.remote`) and when it
+was synced.
 
-1. **Two "blue"s.** In track, blue means `landing` (merging). In dashgpt, blue means `addressing` ("I'm on it", lasts 30 minutes). Both actually mean *no human needs to act, something is moving*. That is one concept, so it gets one colour (§3).
-2. **Three places hold questions, with no rule for which one to use.** Chat, track decisions, and review.jsonl each have their own inbox mechanism: chat itself, `bin/decisions-inbox`, and `claude-hooks/review_inbox.py`. All three are the same thing: *a thread whose ball is with you or the agent.*
-3. **Two "attention" mechanisms.** track has `attention` ⚠️ plus `review` 💋. dashgpt has red and "Actions for us". Both mean "red, and here is why".
-4. **Two SessionStart hooks** (`~/.claude/settings.json`): `track --here`, and `ticket_status.py` running synchronously with a 30 s timeout on *every* session start.
-5. **Identity is implicit in three ways.** It comes from the directory (git `includeIf`), from env tokens in `scripts/.env`, and from hardcoded names (`DRI_LABEL = "DRI: Laura"`, `laura_username`).
+**Identities.** An identity is who the user is in a directory tree:
+`private`, `nordhealth`, `wpp`. It owns folders, connectors, glyphs (the
+review mark is 💋 in private, 👁 elsewhere), whether agents may chase
+people on weekends, and an optional rules plugin. A company is an
+identity, never a project. A folder belongs to the identity whose
+`dirs` hold it most closely; `track --here` goes on from there:
+folder → identity → project (whose repos hold the folder) → item (the
+branch: a branch link from a handoff, a ticket slug equal to the
+branch's last part, or a title opening with the branch name).
 
 ---
 
-## 2. Core concepts (four of them)
+## 4. Files and paths
 
-```
-Identity ──< Connector            config only, in ~/.config/track/
-   │
-   └──< Item ──< Event            sqlite: what happened, append-only
-          │  └──< Thread ──< Message    questions and comments, each with a ball
-          └── parent (an epic), links (ticket <-> MR)
-```
+| path | what |
+|---|---|
+| `~/.config/track/inbox.sqlite` | the store (`TRACK_DB`; the folder is `TRACK_HOME`) |
+| `~/.config/track/config.toml` | identities, connectors, project rules (`TRACK_CONFIG`; documented in `config.example.toml`) |
+| `~/.config/track/backups/` | daily snapshots (`TRACK_BACKUPS`) |
+| `~/.config/track/tui.json` | the live view's folds per tab (`TRACK_TUI_STATE`) |
+| `~/.config/track/sync.log` | sync, `react`, waiter and hook lines |
+| `~/.config/track/sync.lock`, `react.lock`, `watch/*.lock` | one sync, one react, one merge watcher per change request |
+| `~/.config/track/inbox/*.seen` | what each session was already told |
+| `~/.config/track/inbox.sqlite.review` | touched on every review write, for git review to watch |
+| `bin/track` | the live view in a terminal, terse text when piped, and the subcommands |
+| `bin/track-mcp` | the MCP server (`track/mcp.py`, `mcp_remote.py`, `rules/nordhealth_mcp.py`) |
+| `bin/track-bus-hook` | the PostToolUse hook (section 12.1) |
+| `bin/track-stop-hook` | the blocking Stop hook (section 15) |
+| `track-guard.py` | the PreToolUse guard (section 15) |
+| `skill/SKILL.md` | what agents read; `~/.claude/skills/track` links to it |
 
-- **Identity**: `private`, `nordhealth`, `wpp`. It owns directories, connectors, which states apply, the glyphs, and outward-action rules (weekends, comms ban). **A company is an identity**, not a project.
-- **Item**: anything with a status. It has a `kind` (`ticket` or `mr`) and a `source` (`local`, `linear:nordhealth`, `jira:wpp`, `gitlab:nordhealth`, `github:private`…).
-  - **Remote items are a cache.** The remote is the source of truth, and track never edits remote fields locally.
-  - **Local items are owned.** track is their source of truth.
-  - **An epic is just a top-level item** with children. opentouhou or tomb raider is an epic under `private`, and a Linear project is an epic under `nordhealth`. That settles "projects vs companies": companies are identities, projects are epics.
-  - Keep the two-level rule (epic → leaves), plus MRs that hang off leaves.
-- **Event**: dashgpt's history log, generalised. Status set, note, handoff, nudge, nudge cleared, agent started or stopped, sync observation. **Ball and colour are computed from events plus the cached remote state, never stored.** This also replaces the git history: one row per tool call costs nothing.
-- **Thread**: a question or comment, with messages and a ball (whoever wrote last hands the ball over). Its anchor is one of these:
-  - an item: this is today's track *decision*;
-  - code (commit title + path + line text): this is today's *git review comment*;
-  - a forge MR discussion: **mirrored only as a ball**, never as content. Its text stays on GitLab or GitHub.
+Tests set `TRACK_HOME`, so they never touch the real files.
 
-That's all. No "boards", "workflows", custom fields, sprints, assignees or labels. Those are what turn a tool into the Jira in a TUI you're worried about.
+---
 
-### Ball, colour and the "why" mark
+## 5. State
 
-The ball has four values. Each item shows its colour plus at most one mark:
+### 5.1 Seven words
 
-| colour | ball | marks (why) |
+Every item has one state. The word says whose move it is.
+
+| word | whose move | dot |
 |---|---|---|
-| 🔴 red | **me** | `❓` answer a question · `👁` review something (work glyph; `💋` stays for `private`) · `↩` reply to a forge thread · `✗` fix a pipeline · `⇥` merge it · `!` a plain todo of yours |
-| 🟡 yellow | **others** | waiting on a reviewer, QA, a colleague, or a nudge you sent (shows how long) |
-| 🔵 blue | **machine/agent** | an agent session is implementing, CI is running, or the MR is in a merge train or queue |
-| 🟢 green | nobody | done, merged, closed |
+| `todo` | nobody's yet | ⚪ |
+| `hold` | nobody's, parked with a reason | ⏸ |
+| `agent` | an agent's or a machine's (CI, a merge in flight) | 🔵 |
+| `user` | the user's | 🔴 with a mark, or 👁 |
+| `other` | someone else's | 🟡 |
+| `done` | nobody's, finished | 🟢 |
+| `none` | not the user's business | ➖ |
 
-⏸ hold, ⚪ todo-not-started and 💡 proposed stay as track's *states*. They are not balls, and they show grey.
+Beside the word: a **reason** from a closed list, which picks the mark,
+the sort order and the actions; a **why**, one line for people; and
+**since**, when it last moved. `hold` takes free words as its reason.
 
-**Per identity, the states and marks that never apply are switched off in config.** `private` has no `qa` and no other-person code review, so no yellow "waiting on reviewer". `nordhealth` has QA. The kiss is simply the `private` identity's glyph for `review`.
+| word | reasons |
+|---|---|
+| `user` | `ask` ❓, `review` 👁/💋, `reply` ↩, `ci` ✗, `merge` ⇥; `conflict draft manual reviewer task work` all draw `!` |
+| `agent` | `work`, `reply` (the user wrote; an agent must answer), `land`, `merging` 🔀, `ci` |
+| `other` | `review author draft maintainers nudge qa work` |
+| `done` | `merged closed` |
+| `none` | `scope linked retired` |
 
-### How the ball works in agent sessions
+The marks and reasons live in `state.py` (`GLYPH`, `MARKS`) and
+`model.py` (`REASONS`, `DEFAULT_REASON`). The legend (`:l`) is built from
+the same tables, so it cannot drift. The older words (`wip`, `review`,
+`landing`, `proposed`, `attention`) and emoji still parse, mapped to the
+new words, so old callers and old rows keep working.
 
-This needs no manual bookkeeping. You already have Claude Code hooks, and they work out the session's item from the cwd (repo + branch → item):
+### 5.2 Local tickets: a claim plus facts
 
-- `UserPromptSubmit` → event `agent_working` → 🔵.
-- `Stop` → event `agent_idle`. If the agent's last turn asked something, it opens a thread, and the item goes 🔴❓. Otherwise it goes 🔴 with the mark `chat` ("session waiting on you"), but only if the item was blue a moment ago.
-- **Your own question for the agent** is a thread you write, so the ball goes to the agent (🔵, or grey if no session is running). The next session's inbox hook brings it up.
+A local ticket stores a **claim**: `items.state`, `reason`, `why`. The
+claim comes from `track_set`, `track_handoff` or a key in the live view.
+`state.resolve` then applies, first match wins:
 
----
+1. an open decision about it → `user·ask`;
+2. a message of the user's waiting on an agent → `agent·reply`;
+3. a decision the user replied under → `agent·reply`;
+4. a live claim with a linked change request in a merge queue or on
+   auto-merge → `agent·merging`;
+5. else the claim.
 
-## 3. Every question has one home
+A merged PR never makes a ticket done on read. The **landed sweep**
+(`remote.landed`, run at the end of every sync) stores `done` with the
+actor `forge` once a live ticket's work is all in: every linked change
+request merged or closed, at least one merged, all into one target
+branch, and `git cherry` finding no commit of the ticket's branches that
+the target lacks (so a rebase merge counts). A ticket landing as a chain
+of PRs opened one by one stays live until the last is in. When git
+cannot tell (no branch link, no repository, several targets), the ticket
+stays for its agent to mark. Storing the result keeps the word and the
+dot the same in every view, and in the events.
 
-This is the routing rule. Put it in the skill, and everything else follows from it.
+### 5.3 Change requests
 
-| the thing | its home | why |
+The user's **relation** to a change request comes from the forge's
+roles, author > assignee > reviewer > mentioned. With no role, it is
+`author` when the forge gives no login to compare with or the author is
+the user, `mentioned` when a thread waits on the user, else `linked`: a
+change request found only through a link to a ticket is not the user's.
+
+`state.resolve_mr`, first match:
+
+| relation | resolves to |
+|---|---|
+| any | merged or closed → `done`; an agent addressing it (nordhealth, 30 min) → `agent·work` |
+| linked; mentioned with nothing waiting | `none·linked`: dim, under its ticket, never counted |
+| mentioned | `user·reply` |
+| reviewer | a thread on the user → `user·reply`; the user approved → `other·author`; draft → `other·draft`; else `user·review` |
+| author, assignee | threads on the user → `user·reply`; changes requested → `user·reply`; pipeline failed → `user·ci`; conflicts → `user·conflict`; merge queued or auto-merge → `agent·merging`; pipeline running → `agent·ci`; approved and green → `user·merge`; cannot merge → `other·maintainers`; an open nudge → `other·nudge`; an open task → `user·task`; draft → `user·draft`; a manual job → `user·manual`; reviewers set → `other·review`; else `user·reviewer` |
+
+A message of the user's waiting on an agent turns any remote item
+`agent·reply` until an agent answers.
+
+### 5.4 Remote tickets
+
+`state.resolve_ticket`, first match:
+
+1. a done status → `done`; not synced yet → `todo`;
+2. an agent addressing it → `agent·work`;
+3. an open task → `user·task`; an open nudge → `other·nudge`;
+4. **open work of the user's under it** (a change request that is not
+   `linked`, a child ticket) → no state of its own: it shows the
+   roll-up of that work and is not counted, so the same work is never
+   counted twice, and someone else's MR under it cannot hide it;
+5. not the user's → `other·work`, "with @x" or "unassigned";
+6. unstarted (backlog, triage, unstarted) → `todo`;
+7. else `user·work`: the user's, started, and no MR of theirs open.
+
+An identity's rules plugin may adjust the result (`rules.adjust`, called
+from here only). nordhealth's makes a ticket QA holds `other·qa`.
+
+### 5.5 Roll-ups and the count
+
+A parent with no state of its own (a project, a plan's group, a remote
+ticket under rule 4) shows the **roll-up** of its children
+(`state.rollup`): a hollow ⭕ when something below is the user's, else
+the most pressing live child's dot (`user` > `agent` > `other` > `todo`
+> `hold`, ties to the older). It is never counted.
+
+**The count is the number of items whose own state is `user`**, each
+once, wherever it sits. A ticket with its own `user` state (a question
+on it) shows a solid 🔴 and counts, and so do its red children. So every
+tally can be checked by eye: count the solid red dots and the 👁 marks.
+NOW lists exactly the counted items, plus what else is live.
+
+A tab's tally reads `🔴3 👁2 🔀1`: the user's items but reviews, reviews,
+and merges in flight. The first two are the count; merging is not the
+user's to act on. A project's progress bar is done leaf weight over
+leaves not `none`, weighted by size.
+
+### 5.6 Ready for review and merging
+
+| situation | state | shown |
 |---|---|---|
-| A question that blocks the agent's **next step while you're at the keyboard** | **chat** | Fastest, and nothing to keep. |
-| A choice that **outlives the session**, needs context to decide, or comes up while you're away (unattended, overnight) | **track thread on the item** (today's decision) | You read it cold, hours later. The decision-writing rules in SKILL.md already cover this. |
-| Anything about **specific lines or a specific commit** | **git review thread** (code-anchored) | The diff is the context. |
-| "**Please look at this**" (not a question) | an item state of `review` → 🔴👁, plus a pointer to the range | Enter on the item opens `git review <range>` in that repo. |
-| Someone else's MR comment | **stays on the forge** | track shows ↩ and opens the URL. |
+| ready for the user's review | `user·review` | 👁 (💋 in private); the first band in NOW; 👁 in the tally; the terminal bell rings once (tmux flags the window; `bell = false` turns it off) |
+| merging | `agent·merging` | 🔀; the second band in NOW; 🔀 in the tally; the forge cell says what it waits for |
 
-Two rules join chat and track:
-
-- When a chat question goes unanswered at session end, or you say "later", the agent files it as a thread.
-- When you answer a filed thread *in chat*, the agent records it with `answered_by: chat`. That path already exists in `decisions.py`.
-
-The agent never asks the same thing in both places.
-
-**One inbox for the agent:** `track inbox --session <id>` prints everything you wrote since the session last looked, as JSON lines: decision answers, thread replies, review comments and verdicts. This one hook replaces both `decisions-inbox` and `review_inbox.py`.
+Ready for review appears inside `track_handoff(next="review")`. Merging
+appears when an agent runs `gh pr merge --auto` or `glab mr merge`: the
+PostToolUse hook starts `track react`, which refetches the PR, and the
+adapters read auto-merge and merge trains into `merge_queued`. `react`
+then watches what is merging or running (section 12.1), so the merge
+shows without anyone at a keyboard. Plain agent work is a bare 🔵;
+"approved, merge it yourself" is ⇥.
 
 ---
 
-## 3b. Status that can't drift from reality
+## 6. Projects, trees and owners
 
-**What happened today:** an agent on `oth-refactors/scene-driver` (branch `pr/scene-driver`) finished. It wrote a `track_note` and told you in chat "you can review", but it never called `track_set review`, so the ticket stayed 🟡 wip. Today, status depends on the agent remembering a *second* call. The only reminders are SessionStart and the skill text, and nothing checks at the end of a turn.
+### 6.1 Projects and tabs
 
-The fix has three layers. Each catches what the previous one misses.
+A **tab is a top-level project**. A project has one parent, so it is
+never in two tabs. Projects nest by their row's parent (`track_new
+under=`) or by the config's `[project.NAME] under`. Each identity has a
+**catch-all tab** for remote items no project claims: `misc` for
+private, else the identity's name. A project named like a catch-all
+(`misc`) is that catch-all too: one tab holds both its plan and the
+loose items.
 
-1. **Derive what is a fact, don't ask for it.** These transitions come from git, git review and the forge, not from the agent:
-   - **landing / done:** the MR is merge-queued, merged or closed (from sync).
-   - **review → wip:** you left comments or "changes requested" in git review. **wip/review → landing:** you approved every commit of the range.
-   - **"agent is idle on a wip item":** the session `Stop` event (§2). Even with nothing else, today's case would have shown 🔴 *session waiting on you* instead of a stale 🟡.
+`[project.NAME]` in the config adds a tab of its own or routes loose
+remote items into a project's tab by `match` (a connector and a
+repository glob). A tab holds everything in it, todo, live and done; the
+fold defaults keep the screen to what is live.
 
-   Stored status is then only what no fact can tell: todo, wip, hold, none, and "ready for review".
-2. **Make the handoff atomic.** Fold `track_set` into the handoff. `track_handoff(id, text, next=…)` requires `next`, one of `review` (with a range or branch), `continue`, `blocked: reason`, or `ask` (opens a thread). It writes the note *and* moves the ball in one event. `track_note kind=handoff` goes away, so you can't hand off without saying whose move it is. `next=review` also stores the range, so Enter → `git review` opens the right commits.
-3. **Check at the end of the turn, with teeth.** A `Stop` hook (the same one that records `agent_idle`) checks the session's item (cwd → repo + branch → item).
-   - **When it blocks:** the item is wip, *and* this turn produced new commits on its branch or a note, *and* no ball-moving event (handoff, set, ask) came after them. Then the hook returns `{"decision": "block", "reason": "scene-driver is still wip; you committed and wrote a note. Call track_handoff with next=review|continue|blocked|ask."}`. Claude Code's Stop hook can do this: the agent cannot end its turn until it makes the call. That's one forced extra tool call, and only when it actually forgot.
-   - **Loop guard:** it blocks once per turn (via the hook's `stop_hook_active` flag). After that, it falls back to layer 1's 🔴 session mark.
+### 6.2 Any depth
 
-Layers 1 and 3 work without the agent's cooperation. Layer 2 makes the right call the easy one. Together they turn status from "something the agent reports" into "something track knows, or forces the agent to say".
+Where an item sits is worked out on read by `tree.Parents`, like state.
+The first rule that names a parent present in the store wins:
 
----
+1. **placed by hand**: `track_move(id, under=...)` records a `place`
+   event; it holds until moved again or cleared (`under="-"`);
+2. **a local ticket**: its parent in the plan, else its project;
+3. **a remote ticket**: its synced remote parent; else a heading for its
+   Linear project (with the target date); else one for its team, read
+   from its key (`ENT · no project`);
+4. **a change request**: its linked ticket; with several, one linked by
+   hand, then a local one, then the deepest, then the lowest id, so it
+   never flips;
+5. **no ticket**: the project whose `match` claims it, else "No ticket"
+   in the catch-all.
 
-## 4. Day-to-day UX
+A missing parent is skipped: the item climbs to the next ancestor that
+exists. Placing under a descendant is refused, and walks give up after
+32 steps, so a cycle never hangs a look. A done parent stays visible,
+dim, while it has a live descendant. Plans nest to any depth: adding
+under a leaf makes it a group.
 
-### What you type
+**Moving across projects.** `track_move(id, under="<project>")` or
+`under="<project>/<slug>"` moves a local ticket and everything under it
+to another project; its notes, events, decisions and links go along and
+its id stays. It is refused when the target project has that id
+already.
 
-```
-track                  live view, all identities (default)
-track -i nh            start filtered to nordhealth (wpp, priv)
-track --here           what the SessionStart hook prints (cwd → identity → item)
-track now              plain text: your red items, one line each (replaces STATUS.md)
-track ENT-4391         jump to the item (any key works: ENT-4391, !19174, oth/stg-ecl, q43)
-track sync [-i nh]     kick off a background sync, return at once
-git review [range]     exactly as today
-```
+**Tidying done work.** `b` buries a finished row, local or remote, with
+its finished children; nothing is deleted. To turn a long history into a
+few headings, an agent adds group tickets and moves the done ones under
+them in one `track_bulk`; a group whose children are all done folds to
+one dim line.
 
-### Live view (sketch)
+### 6.3 Owners
 
-```
- all │ priv │ nordhealth │ wpp          synced 2m ago · wpp jira: auth expired ⚠
- ─────────────────────────────────────────────────────────────────────────────
- NOW  (7 on you)
- 🔴❓ priv  oth/scene-driver   Keep the pause child inside the title scene?   q42  3h
- 🔴👁 nh    REPORT-2573 !45    review the agent's fix for token scope        12m
- 🔴↩ nh    REPORT-1721 !71    coderabbit thread on test_reporting_scope.py   1d
- 🔴✗ wpp   CMS-118  #212      pipeline failed: e2e                          40m
- 🔴⇥ nh    QA-19617 !19174    approved, green: merge                         2h
- 🔵  priv  oth/stg-rate-6     agent implementing (session 4f2a)              5m
- 🟡  nh    ENT-4311 !19980    waiting on @heikki, nudged 1d ago               1d
- ─────────────────────────────────────────────────────────────────────────────
- BOARD
- ▾ priv  oth-refactors      [████████████████████████████░░] 94%
- ▸ priv  tr05               [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]  5%
- ▾ nh    VepaLabs (Linear project, due 2027-03-31)
-     🔴! VETTECH-405  Technical breakdown: build tickets            no MR yet
-```
+A project has an **owner**: an agent name, or empty for the user.
+Children inherit it; a nested project takes its parent's. `track_new`
+sets it to the calling agent. The owner labels the tab, scopes delivery
+on the bus (section 12.2), names whom a dispatched action goes to
+(section 13) and breaks ties in `here.resolve`. It is never a lock.
 
-- **Switching role:** use `Tab` / `S-Tab` or `1 2 3 0` to cycle the identity filter (`0` = all). It is a filter, not a mode. Nothing else changes, so the keys and layout stay the same everywhere.
-- **NOW** is the only list that is sorted for you: red first (by mark priority, then oldest wait), then blue, then yellow. `n` cycles through the reds the way dashgpt's `n` does.
-- **BOARD** is today's track tree with the same keys (j/k, J/K, zR/zM, M-t/M-w/M-d, p, d, e/E). Remote items show read-only and have no M-keys. Remote status changes happen on the remote, and `o` opens the URL.
-- **Enter** on an item opens the side panel: status, notes, threads, linked MRs (pipeline, approvals, threads waiting on you).
-  - `c` replies, as in git review and decisions today.
-  - `R` opens `git review` for a linked MR's range in its worktree.
-  - The panel also shows the last-seen age of the cache.
-- `?` lists threads with the ball on you, just as decisions do today. Code threads show there too, and Enter on one opens git review at that thread.
+**Owners change hands, never mix.** `track_owner(project, agent)` or `W`
+in the live view hands a top-level project and everything under it to
+another agent, records the hand-over, and from then on only the new
+owner's sessions hear its news. The previous owner's live session is
+told once that the project left it. A shared owner would mean two agents
+hearing the same reviews and messages; that was the bug of scoping by
+repository, which `oth-refactors` and `th04` share.
 
-### git review
+### 6.4 Retire and revive
 
-The screen, the keys, the comment flow, the anchoring and the verdicts all stay as they are. Two additions:
-
-- In the header, the item the branch belongs to (`oth/stg-rate-6`).
-- When you finish (`q`) with comments or a verdict, the item's ball moves: approve all → `landing`/merge, comments → 🔵 back to the agent.
-
-That's all.
-
----
-
-## 5. Storage, sync, connectors
-
-### Storage
-
-`~/.local/share/track/track.db` (sqlite in WAL mode; one writer at a time with short transactions; many readers).
-
-```
-items(id, identity, kind, source, ext_key, parent, title, state, size, pos,
-      body, remote json, synced_at)             -- body = notes/plan prose, edited in $EDITOR
-links(item, other, via)                         -- ticket<->MR; via = key|branch|manual
-events(id, item, kind, at, actor, payload json)  -- append-only
-threads(id, item, anchor json, question, options json, pick, status, answer, ...)
-messages(thread, author, text, at)
-sync_state(connector, cursor, last_ok, last_error)
-```
-
-- **Backups:** the first `track` run each day runs `VACUUM INTO backups/track-YYYY-MM-DD.db` and deletes snapshots older than 14 days. No cron, no git. (For an off-machine copy, rsync that folder; see Q5.)
-- **git review threads:** move them into `threads` with `anchor = {repo, branch, commit_title, path, side, line_text, before, after, hunk, line}`. These are exactly today's fields (`review.py` docstring). Verdicts become events. diffview gets a `ReviewStore` interface with two implementations, the JSONL one (today) and a track one. Switching is one line, and you can switch back. `git review list` keeps printing text for agents.
-- **Guard hook:** it shrinks to "no writes to track.db outside the track CLI or MCP", plus the existing `TRACK_UNATTENDED` rule.
-
-### Sync (never blocks)
-
-- `track sync` is a **separate process**. A lockfile keeps it to one at a time. It is started detached by the TUI on launch, by MCP tools when data is older than about 5 minutes, and by the SessionStart hook (which then returns at once). Each connector syncs **incrementally**: GitLab `updated_after`, GitHub search `updated:>`, Linear `updatedAt` filter, Jira `updated >=`. Each item is written in its own small transaction.
-- The TUI **watches the db file** (diffview's `watch.py` already does this for review.jsonl) and redraws as rows land. The header shows the sync age and per-connector errors. One expired token never blocks the rest.
-- MCP: `track_sync` returns `{started: true, last_ok: …}` immediately. `track_refresh key` refetches one item inline with a 10 s cap, which is the only synchronous fetch. Reads never fetch.
-- **Sync never writes outward.** Nudges, comments and merges go only through explicit agent tools, under your comms ban (draft → your OK → send → `nudged` event).
-
-### Connectors and the config shape
-
-`~/.config/track/config.toml`. The header comments *are* the documentation you asked for.
-
-```toml
-# track identities and connectors.
-# An identity is who you are in a directory tree (mirrors ~/.config/git/config-*).
-# A connector is one account on one service. access: read | comment | write.
-#   read     track only fetches
-#   comment  agents may post comments/nudges through track (after your OK)
-#   write    agents may also change status / merge (after your OK)
-# Tokens are never stored here: `token_cmd` prints one on stdout.
-
-[identity.private]
-dirs   = ["~/work/priv", "~/work/ext", "~/dotfiles", "~/srv", "~/oc"]
-states = ["todo", "wip", "review", "landing", "done", "hold", "none", "proposed"]
-glyphs = { review = "💋" }
-weekend_pings = true
-
-[identity.nordhealth]
-dirs   = ["~/work/nordhealth"]
-states = ["todo", "wip", "review", "qa", "landing", "done", "hold"]
-glyphs = { review = "👁" }
-weekend_pings = false
-rules  = "nordhealth"          # optional plugin: reviewer routing, DRI label
-
-[identity.wpp]
-dirs   = ["~/work/wpp"]
-states = ["todo", "wip", "review", "qa", "landing", "done", "hold"]
-glyphs = { review = "👁" }
-weekend_pings = false
-
-[connector.nh-gitlab]
-identity = "nordhealth"
-kind = "gitlab"; host = "gitlab.com"; access = "comment"
-token_cmd = "pass nordhealth/gitlab-token"
-discover = ["authored", "review_requested"]
-
-[connector.nh-github]
-identity = "nordhealth"; kind = "github"; access = "read"
-token_cmd = "gh auth token --user laura-kurczewska_nordh"
-discover = ["authored", "review_requested"]
-
-[connector.nh-linear]
-identity = "nordhealth"; kind = "linear"; access = "comment"
-token_cmd = "pass nordhealth/linear-key"
-discover = ["assigned", "label:DRI: Laura"]
-keys = '[A-Z]+-\d+'
-
-[connector.priv-github]
-identity = "private"; kind = "github"; access = "write"
-token_cmd = "gh auth token --user rr-"
-repos = ["rr-/opentouhou", "..."]
-
-[connector.wpp-github]
-identity = "wpp"; kind = "github"; access = "read"
-token_cmd = "gh auth token --user laura-kurczewska-wppes"
-
-[connector.wpp-jira]
-identity = "wpp"; kind = "jira"; host = "…atlassian.net"; access = "read"
-token_cmd = "pass wpp/jira-token"
-discover = ["assignee = currentUser()"]
-keys = '[A-Z]+-\d+'
-```
-
-**Linking MRs to tickets** works by pluggable keys, the same for every forge. Each identity has an ordered list of extractors that run over the branch name, the MR title and the description:
-
-- the tracker key regex, from that identity's ticket connector (`ENT-4391`, `CMS-118`);
-- local slugs (`oth/stg-rate-6`, or the bare `stg-rate-6` inside a repo the epic lists);
-- manual links (`L` in the TUI, or `track_link`).
-
-No commit trailers are involved, so this fits your no-trailer rule. **MR state is normalised** into one shape: `{state: open|draft|merged|closed, pipeline, approvals x/y, threads_on_me, mergeable, merge_queued}`. Each forge adapter is about 200 lines (dashgpt's GitLab code is mostly reusable).
-
-**Code size estimate:** core + TUI + MCP about 3–4k lines (track today is about 3.5k without tests), connectors about 200–300 lines each, and the nordhealth rules plugin about 400 lines (`reviewer_routing.py` as it is). That's a bit bigger than track alone, and **much smaller than track + dashgpt** (about 9.4k without tests).
+`track_retire(project)` marks the project `none·retired`: its tab, its
+items in NOW and its sessions' news go; nothing is deleted. Writes to a
+retired project still work, and the answer says it is retired.
+`track_revive` brings it back as it was; reviving a project under a
+retired one names the ancestor to revive instead. A Linear project is
+buried, not retired.
 
 ---
 
-## 6. What NOT to build
+## 7. Connectors and sync
 
-- **No action engine.** Track derives "what's next" (the red marks above) and never executes anything. `ORCHESTRATOR_PROPOSAL.md` already learned this lesson; don't repeat it.
-- **No remote editing UI.** No changing Linear or Jira status, assignees or labels from the TUI. Press `o` and use the web, or ask the agent. Remote items are read-only mirrors.
-- **No mirroring of forge discussions or ticket comments.** Mirror only the ball and a one-line excerpt.
-- **No STATUS.md, PANIC level, or dependency/deadline scheduling** (dashgpt's inherited deadlines and unblock-count ordering). Show the due date and stop. Bring the rest back only if you miss it after a month.
-- **No custom workflows or fields.** States are a fixed list, and per identity you can only *turn them off*.
-- **Reviewer rotation and the code-owner gate stay out of core.** They are a `nordhealth` rules plugin with one hook: `suggest_reviewers(mr) -> [names]`. If it gets annoying to maintain, delete it and nothing else breaks.
-- **No git-backed or markdown export as a live mirror.** Use daily sqlite snapshots, plus `track show --plain` for when you want text.
-- **Don't merge the plan rules into work tickets.** Sizes, wip limits, growth caps and replans apply to **local** epics only, where agents plan. Linear and Jira have their own owners.
-- **Don't rebuild git review.** Swap its store, add a header line, and leave the rest alone.
+### 7.1 Connectors
+
+A connector is one account on one service, tied to one identity, in
+`config.toml`:
+
+| field | meaning |
+|---|---|
+| `kind` | `gitlab`, `github`, `linear`, `jira` (jira syncs nothing yet and says so in its error) |
+| `access` | `read`: track only fetches. `comment`: agents may also post comments and nudges. `write`: also status changes and merges. Always after the user's OK. |
+| `token_cmd` | prints a token on stdout when a sync needs one; tokens are never stored, and a `token` key is refused |
+| `discover` | what to pull in: `authored`, `assigned`, `review_requested`, `label:NAME` |
+| `keys` | a regex for ticket keys, used to link MRs to tickets |
+| `host`, `org`, `repos`, `routing` | server; GitHub scope; GitLab code-owner data for reviewer routing |
+
+Each adapter (`track/adapters/`) fetches what changed since its cursor
+and hands back items in one shape. A change request: `state` (open,
+draft, merged, closed), `pipeline`, `approvals`, `approved`,
+`threads_open`, `threads_on_me`, `mergeable`, `conflicts`,
+`merge_queued`, branches, url, author, reviewers, `approved_by`, `role`,
+`me`, and manual jobs. A ticket: status, `status_type`, assignee,
+`mine`, labels, project, parent.
+
+### 7.2 Sync
+
+`track sync` is a separate process; nothing waits on it. `sync.kick()`
+starts `track sync --run` detached and returns at once; a lockfile keeps
+it to one process. The live view kicks it every minute it is open, the
+MCP read tools kick it, and so does `track --here`. Without `force` a
+kick does nothing when the last sync is younger than 5 minutes
+(`MIN_AGE`), or 15 minutes for a view or session that is just starting
+(`STARTUP_AGE`), so opening things never resyncs.
+
+A sync runs each connector in turn, in isolation: one whose token
+expired records its error in `sync_state` and the rest go on. Each
+connector fetches incrementally from its cursor, and each item lands in
+its own small transaction, so the live view shows rows as they come.
+Then:
+
+- open items the fetch did not return are fetched again once older than
+  10 minutes (a pipeline finishing does not touch an MR's update time);
+- items that links name but no sync has seen (an MR a Linear attachment
+  points at) are fetched by key, a few per run;
+- the landed sweep (5.2) stores `done` on tickets whose work is in;
+- reviews that died open are closed, and adopted repositories get
+  track as their review store (section 10).
+
+Each change a sync sees on an item is an `observe` event; the bus tells
+agents about them (section 12). `track_refresh` (`track refresh KEY`) is
+the one inline fetch: one item, ten seconds at most; given a URL no
+discovery finds, it starts tracking that item.
+
+**Burying.** The user discovers everything assigned to them or authored
+by them, which is complete but noisy. An item they bury (`b`,
+`track_bury`) stays hidden until something about it changes remotely
+(status, a commit, a thread, an approval, the pipeline); then it comes
+back by itself. The `bury` event records what the item looked like, so
+it is always clear what brought it back. A finished local ticket stays
+buried until unburied.
+
+### 7.3 Read-only to forges, with one exception
+
+Sync only reads remotes and writes the local database. Nothing in track
+comments on, changes or merges anything on a forge, except the `run`
+actions of section 13: one forge command (merge, retry a pipeline, add a
+reviewer, play a manual job), run by the user from the live view after a
+`y`, and only through a connector with `access = "write"`. Outward
+messages (nudges, comments) stay with the agent, after the user's OK,
+under the nordhealth rules' checks.
 
 ---
 
-## 7. Migration, in small steps (each one usable alone)
+## 8. Links
 
-1. **sqlite behind today's track.** Add `SqliteStore` next to `FileStore`; `store.py` already promises "another store can stand in". Write a one-off importer for plans/notes/decisions. Keep the same MCP tool names and skill. Make the plans repo a read-only archive. Add daily snapshots. *This alone stops the 560 commits a day.* Move the code to `~/dotfiles/opt/track`.
-1b. **Stop the drift now** (§3b layers 2 and 3). Add `track_handoff` with a required `next`, plus the Stop-hook check. These don't depend on sqlite and fix today's scene-driver failure first.
-2. **Identities and config.** Add `~/.config/track/config.toml` with `private` only, plus `dirs`. `track --here` resolves through it, and the TUI gets the identity filter bar.
-3. **MRs as items, with GitHub for `private`.** `landing` and `done` now come from PR state instead of hand-set statuses. This brings in branch and slug linking.
-4. **Background sync and live redraw.** Add the sync process, lockfile, db watch, and the non-blocking MCP `track_sync`. Remove the synchronous `ticket_status.py` SessionStart hook.
-5. **Port dashgpt.** Add the GitLab and Linear connectors. Import `history_items` as events. Port the colour derivation and the nordhealth rules plugin. Run dashgpt read-only next to it for about a week, compare the NOW list against dashgpt's red list, then retire dashgpt's MCP server.
-6. **WPP.** Add the GitHub and Jira connectors (the Jira scope depends on Q1).
-7. **Threads unified.** Give git review the track `ReviewStore`, add one inbox hook for the agent, and update the skill's routing table (§3). Delete `decisions-inbox` and `review_inbox.py`.
-8. **Session ball hooks** (UserPromptSubmit/Stop → 🔵/🔴). These come last because they're the easiest to get wrong and to find noisy, so you can turn them off with a single config line. (The enforcing Stop check from step 1b is separate and stays on.)
+`links.of(item)` gives an item's links in one order; nothing is stored
+twice:
+
+1. its own URL (the Linear issue, the MR);
+2. its children with a URL: the change requests linked to it or to a
+   group's leaves, live ones first, most pressing first;
+3. the tickets it is linked with, its tree parent among them;
+4. URLs attached by hand (`via = 'url'`, with a title), and URLs a remote
+   links that no sync has seen as an item.
+
+`o` on any row opens the main one: its own URL; else the most pressing
+live child; else the first attached; else the newest finished child.
+`O` opens a picker of all of them. The notes panel lists the same.
+
+How links are found (`links.via`): `key` (a ticket key in an MR's
+branch, title or description, by the connector's `keys` regex; no commit
+trailers), `slug` (a local ticket's slug in the branch), `branch` (the
+branch `track_handoff` stored, matched against open MRs' source
+branches), `remote` (the remote's own link, such as a Linear
+attachment), `manual` (`track_link`), `url` (a bare URL attached by
+hand) and `unlinked` (`track_link remove=true`: never linked again,
+whatever the keys say).
 
 ---
 
-## 8. Open questions only you can answer
+## 9. The live view
 
-1. **WPP Jira:** can you get an API token there, or only browser or Atlassian-MCP access? Without a token, Jira is "link by key, open in browser" only, and track can't show whose move it is on those tickets.
-2. **Nordhealth reviewer routing:** keep it as a plugin, or drop it and pick reviewers yourself? It's the most Nordhealth-specific code (Slack rotation cache, code-owner gate), and the most likely to rot.
-3. **Discovery at work:** should track show *everything* assigned to you or authored by you, or only what you or an agent pull in (pin) plus the `DRI` label? The first is complete but noisy. The second is quiet but can miss things.
-4. **Can a local epic group remote tickets?** For example, a private "Zoetis integration" epic holding three Linear tickets and their MRs. That's cheap to allow (parents are just items), but it blurs "remote is the source of truth" for grouping.
-5. **Backups:** are local daily snapshots enough, or do you want a copy off this machine (rsync somewhere private)? The GitHub mirror goes away either way.
+`track` in a terminal. It reloads from the store once a second; every
+key's change is one transaction. Keys are vim-like and the same in
+every tab.
+
+### 9.1 Tabs and NOW
+
+```
+ NOW 🔴3 👁2 │ oth-refactors kuu 👁2 │ th04 koko │ misc │ nordhealth 🔴3 │ wpp
+```
+
+- **NOW** is the first tab and the only one that cuts across: what is
+  live, the user's first, as a tree of projects and headings. Two bands
+  lead: 👁 ready for review, then 🔀 merging; their items sit there, not
+  in their groups, so every item shows once. `Enter` jumps to the item
+  in its tab.
+- **A project tab** shows the owner and progress in the header, and on
+  the shown tab its owner's session (`🔵 kuu working 2m`).
+- **A catch-all tab** (`nordhealth`) has one ruled heading per Linear
+  project with its target date, red when overdue, in order of due date;
+  tickets with no Linear project go under their team's heading; MRs with
+  no ticket under "No ticket".
+- Switching: `Tab`/`S-Tab` or `gt`/`gT` for next and previous, `{N}gt`
+  for the Nth (`1gt` is NOW), `Esc` back to NOW. A bare digit is a
+  count, as in vim.
+
+Change requests are drawn with ⑂ before their key so they never read as
+tickets. Remote items are read-only: their state changes on the remote,
+and `o` opens it.
+
+### 9.2 Folds
+
+`za zo zc zR zM zr zm`, `h l`, `Enter` work at every depth. Folds are
+kept per tab in `tui.json`. Defaults: a group with nothing live below
+starts folded, and a group drawn dim starts folded whatever was saved
+(opening one lasts until the view closes). Finished children of an open
+group fold into one line (`… 97 done`); alike rows fold into one
+(`+18`).
+
+### 9.3 Sessions strip
+
+NOW ends with one line per agent session: its tmux window, working,
+idle or gone, minutes since its last prompt or tool call, the projects
+it hears about, and what it is doing (the last prompt or tool, noted at
+most every 30 s by the hooks). `⚠` marks a session working with no tool
+call for 30 minutes, one with no scope, and a Codex session with no
+thread (it cannot be woken). Gone sessions leave after an hour. `Enter`
+or `gw` on a strip line selects that session's tmux window. track never
+starts, arranges or types into a window; it learns the layout from the
+hooks, which run inside each agent's process.
+
+### 9.4 Keys
+
+| keys | what |
+|---|---|
+| `j k J K gg G zt zz zb / Esc` | move, find |
+| `M-t M-w M-d` | claim todo / agent / done |
+| `M-h M-n M-u` | hold / none / user, after saying why |
+| `C-j C-k` | move a ticket past its sibling |
+| `d` then `y` | delete a ticket with its leaves and notes |
+| `b U B u` | bury, unbury, show buried, undo the last |
+| `e E` | edit the ticket's notes / the project's plan in `$EDITOR` |
+| `R` | git review the item's range (from its review handoff) |
+| `?` | decisions, those waiting on the user first; `c` replies |
+| `c` | write a message on any item for its agent |
+| `a A` | run the row's recommended action, list them all (section 13) |
+| `o O` | open the main link, pick one |
+| `W` | hand the tab's project to another agent |
+| `n`, `PgUp PgDn` | notes panel, scroll it |
+| `:l` `:h` `q` | legend, help (keys and legend), quit |
+
+The footer repeats the common keys. The legend explains every dot,
+mark, column (pipeline ✓ ✗ ● ○ ▶, approvals, age) and header element.
+
+### 9.5 Text output
+
+When piped, or with `--plain`, `track` prints terse text: `track
+<project> --plain`, `track --json`, `track now` (the user's red items,
+one line each), `track --here` (what the SessionStart hook prints),
+`track show KEY` (a remote item), `track log PROJECT`.
 
 ---
 
-## 9. Decisions (5 Dec 2026)
+## 10. The review loop
 
-These override the sections above where they disagree.
+git review stays its own program, the user's most used tool. track
+never draws a diff. git review keeps its records behind whatever command
+`git config review.store` names; `track review-store` is that command,
+so in a repository that uses it, every comment, reply and verdict lands
+in track as an event (`review_comment`, `review_reply`, `review_update`,
+`review_verdict`, `review_prune`) and a root comment is a `code` thread.
+A record belongs to the item its branch belongs to; one on a branch no
+item claims is kept under its repository and joins the item later.
 
-- **Action engine: keep it for nordhealth.** It works well there. It moves into the `nordhealth` rules plugin together with reviewer routing (§6's "no action engine" now applies to core and the other identities only). The plugin proposes actions; outward ones still go through draft → your OK → send.
-- **Q1 WPP Jira:** decided when we get to the wpp step (§7 step 6).
-- **Q2 reviewer routing:** kept, as the `nordhealth` plugin.
-- **Q3 discovery at work:** everything assigned to you or authored by you. An item you **bury** by hand stays hidden until something about it changes remotely (new status, new commit, new thread, new approval, and so on); then it resurfaces. Burying and resurfacing are events in the sync ledger: the `bury` event records what the item looked like, and the sync that resurfaces it records which change did it, so it is always clear why something came back.
-- **Q4 local epics grouping remote tickets:** no. A remote item's grouping comes from its source (a Linear project, a Jira epic), and that source is the truth. Local epics hold local items only.
-- **Q5 backups:** local daily snapshots, kept 14 days. No off-machine copy.
+**Where track is the store.** `track review` and `R` always use it.
+Sync makes it the store of the repositories `[reviews] adopt` names
+(`true` for every repository a project lists), after importing each
+one's `.git/review.jsonl` once; a repository with a `review.store`
+already is left alone. Adoption is off by default: tools such as the
+arm-review waiter still read `review.jsonl`.
+
+**Live comments.** A comment or reply the user leaves in git review
+reaches the item's agent at once: it is a wake line on the bus (section
+12.2), so an idle agent starts on it while the user keeps reviewing. A
+verdict alone rides along.
+
+**Open and close.** A `git review <range>` session calls the store's
+`open` and `close`. track records `review_opened {pid, range}` and
+`review_closed {range, comments, verdicts}` on the branch's item. While
+open, the row shows it. If git review dies without closing, the next
+sync or `react` finds the dead pid and closes it from `git review list
+--json`. Only a track store hears open and close.
+
+**Covered** means every commit of the range is approved by git review's
+own rule: a commit approval whose per-file diff hashes still match, or
+every file approved at its current hash, so an approval survives a
+rebase that leaves the change alone. track never judges it; it asks
+`git review list --json`. So track and git review cannot disagree.
+
+**On close:**
+
+- any comment, reply or change asked since the open → `agent·reply`
+  ("3 comments"); the bundle reaches the item's agent and wakes it;
+- no comments, covered, nobody working on it → `agent·land`, and the
+  agent is woken to land it;
+- no comments, covered, a worker on it (a live session on the item or a
+  ticket under it that is working, or one present while the item is
+  `agent·work` or `agent·reply`) → the state stays; the working agent is
+  told the commits are approved and nothing lands under it;
+- otherwise the state stays, and the event lists what is approved.
+
+When work ends with `track_handoff(next="review")`, track asks git
+review about the branch first: covered → straight to `agent·land`
+("approved earlier, nothing new"); otherwise `user·review`, saying what
+is new.
+
+Agents read the threads with `track_review_threads` and answer one with
+`track_review_reply` (e.g. "fixed in abc123"). Only the user resolves a
+thread.
+
+---
+
+## 11. Decisions and messages
+
+Every question has one home:
+
+| the thing | its home |
+|---|---|
+| blocks the agent's next step while the user is at the keyboard | chat |
+| outlives the session, needs context, or comes up while the user is away | a decision (`track_decision_ask`, or `track_handoff next=ask`) |
+| about specific lines or a specific commit | a git review comment |
+| "please look at this" | `track_handoff next=review` with the range |
+| someone else's comment on an MR | stays on the forge; ↩ marks it, `o` opens it |
+| something for an agent to do on an item | a message (`c`, `track message KEY`) |
+
+A **decision** is a thread on a ticket or project (`q12`): a question,
+up to six options, the option the agent recommends, and context. The
+user answers in the live view (`?`, `c`) or in chat, which the agent
+records with `track_decision_answer` (`by: chat`). While open and
+waiting on the user it makes the item `user·ask`; while the user's reply
+waits on the agent, `agent·reply`.
+
+A **message** is a thread of kind `message` on any item, local or
+remote. While the user wrote last, the item is `agent·reply`. The agent
+answers in the thread with `track_review_reply(ref="m12")`, which hands
+the item back to its usual state.
+
+---
+
+## 12. The bus
+
+The bus is the `events` table, the hooks both harnesses run, and one
+waiter per idle session. No daemon, no broker, no polling of forges
+beyond `react`'s bounded merge watch. Nothing is ever typed into a
+chat: no `tmux send-keys`, no simulated input. Delivery is a hook's
+added context, Claude Code's `asyncRewake`, or `codex queue`. Between
+agents there is no direct channel: one writes a handoff or a message on
+a ticket, and the other hears it through its scope.
+
+### 12.1 Agent → track
+
+`bin/track-bus-hook` runs on PostToolUse for every tool call, in both
+harnesses (they send the same shape: `tool_name`, `tool_input`,
+`tool_response`, `cwd`). It imports only the standard library, waits at
+most 200 ms on the database, swallows its errors into `sync.log`, and
+never blocks or fails the call. It does three things:
+
+1. When the call acted on a forge (`gh pr close|merge|create|...`,
+   `glab mr ...`, `git push`, a GitLab, GitHub or Linear MCP tool that
+   writes), it starts a detached `track react` naming what was touched
+   and returns. `react` takes its own lock, refetches each key with
+   `sync.refresh`, finds the open MRs of a pushed branch (after a 5 s
+   pause for the forge), closes dead reviews, and only when no connector
+   owns a key kicks a sync, which respects `MIN_AGE`. Then it watches
+   what is merging or whose pipeline runs: one refetch every 20 s for at
+   most 30 minutes, one watcher per change request. `gh pr close 12` to
+   a redrawn row takes about a second.
+2. It marks the session active, so its waiter stops, and notes what the
+   call was for the strip.
+3. It adds the session's unread news as context (12.2).
+
+`react` and the merge watch never wait on the sync lock, and never
+force a full sync.
+
+### 12.2 Which session hears what
+
+**Scope comes from the session's row** (`sessions.scope`):
+
+1. the project of the item its branch belongs to;
+2. else the projects that list its repository and whose owner is its
+   agent;
+3. else the one project that lists its repository, when only one does.
+
+Projects owned by another agent count in none of them, and retired
+projects are left out. A repository no project lists keeps a forge
+match: the session hears about items whose forge repository one of its
+git remotes points at, so a work session still hears messages on its
+MRs and tickets.
+
+**What a session hears** (`inbox.unseen`, the one function): the user's
+decision answers and replies, git review records, messages on items,
+`review_closed` bundles, and, from the session's start on, the user's own
+state moves on items (so an agent never asks for what the user already
+did) and forge facts sync and `react` saw (merged, closed, pipeline,
+conflicts, approvals). A seen file per session is the one record of
+what was delivered, whichever hook or waiter delivered it. A gate keeps
+it cheap: the newest event id the session looked at sits in its row,
+and a hook whose id has not moved stops after one query.
+
+**Which news wakes an idle agent** (`sessions.wakes`):
+
+| wakes at once | rides along to the next turn |
+|---|---|
+| decision answers and replies; messages on an item; a git review comment or reply; `review_closed`; an item turning `agent·land` or `agent·reply`; an MR merged | verdicts, pipeline passed or failed, approvals, conflicts, other forge facts |
+
+**First look.** SessionStart (or a session's first prompt) marks
+everything seen except what still waits on this agent: messages not yet
+answered, and items in scope that are `agent·land` or `agent·reply`. A
+dispatch or a review sent while the owner had no session reaches her
+next one.
+
+### 12.3 How it reaches a session
+
+| the session is | Claude Code | Codex |
+|---|---|---|
+| mid-turn | the PostToolUse hook adds it as context | the same |
+| idle | the Stop hook's waiter exits 2; `asyncRewake` wakes the agent with its stderr | the Stop hook's waiter runs `codex queue` into the session's thread |
+| at the user's next prompt | UserPromptSubmit adds what is unread | the same |
+| starting | SessionStart prints the first look | the same |
+
+**The waiter** (`track wait`, `waiter.py`) starts every time a turn ends;
+the harness runs it, no model starts or re-arms anything. It polls every
+2 s (the newest event id, then the unread lines that wake) and stops
+when the session is active again (`last_active` moved), when it ended,
+when a newer waiter took its place, or when the session is gone: a
+Claude session's pid, or a Codex rollout untouched for a day (Codex
+hooks may run under its shared daemon, so its pid says nothing). Before
+it delivers, it takes the session's delivery lock, which the prompt and
+tool hooks also take, and looks at `last_active` again, so a wake never
+lands on a turn that has started.
+
+- Claude Code: an async Stop hook with `asyncRewake` and a 24 h timeout.
+  On news it writes the lines to stderr and exits 2. An agent idle for
+  more than a day is deaf until its next turn; that gap is accepted.
+- Codex: its Stop hook runs `track wait --detach`, which returns at once
+  and leaves the waiter running. On news it runs `codex -c
+  cli_auth_credentials_store="file" queue --thread <uuid> --message ...`
+  with the session's `CODEX_HOME`. The thread id is the hook's
+  `session_id`; without it, track looks for the rollout whose cwd and
+  start time match, and records no thread rather than guess.
+
+The `sessions` table holds per session: id (Claude session id or Codex
+thread), harness, agent, `CODEX_HOME`, thread, transcript, pid, cwd,
+branch, item, tmux pane, status (`working`, `idle`, `ended`), doing,
+started, `last_active` and `last_event`.
+
+### 12.4 Hook wiring
+
+`~/.claude/settings.json` and `~/.claude-nh/settings.json` (`TRACK` is
+`~/dotfiles/opt/track/bin/track`):
+
+| event | matcher | command | options |
+|---|---|---|---|
+| SessionStart | | `track --here 2>/dev/null \|\| true` | timeout 10 |
+| SessionStart | | `TRACK inbox --session --event SessionStart 2>/dev/null \|\| true` | timeout 10 |
+| UserPromptSubmit | | `track inbox --session 2>/dev/null \|\| true` | timeout 10 |
+| PreToolUse | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash` | `python3 .../track-guard.py` | timeout 10 |
+| PostToolUse | `.*` | `.../bin/track-bus-hook` | timeout 5 |
+| Stop | | `.../bin/track-stop-hook` | timeout 10; blocks |
+| Stop | | `TRACK wait` | `async`, `asyncRewake`, timeout 86400; no `2>/dev/null` (stderr is the wake) and no `\|\| true` (exit 2 is the wake) |
+| SessionEnd | | `TRACK inbox --session --event SessionEnd 2>/dev/null \|\| true` | timeout 5 |
+
+`~/.codex/hooks.json`, shared by the accounts' symlinks: the same
+SessionStart, UserPromptSubmit, PostToolUse and SessionEnd entries; the
+guard on `Bash|apply_patch`; and Stop runs `TRACK wait --detach
+2>/dev/null || true` with timeout 10. Codex has no blocking Stop hook.
+Codex needs `TRACK_AGENT=koko` and `CODEX_HOME` in the hooks'
+environment (the account launcher sets both), and asks the user to
+approve each new or changed hook once.
+
+---
+
+## 13. Recommended actions
+
+An action is a verb an item's state implies, looked up in one table
+(`state.ACTIONS`), plus what the identity's rules add. NOW shows each
+row's first runnable verb at its end; `a` runs it after a `y`; `A` lists
+all of them with why any cannot run here. Agents read the same list with
+`track_actions`.
+
+| state | action | executor |
+|---|---|---|
+| `user·review` | open git review on the stored range (a remote item: open it on the forge) | open |
+| `user·ask` | answer it | open |
+| `user·ci` | retry the pipeline; or hand the failed job to the agent | run; dispatch |
+| `user·merge` | merge it | run |
+| `user·conflict` | hand the rebase to the agent | dispatch |
+| `user·reply` | draft a reply to the thread | draft |
+| `user·reviewer` | add the reviewer the rules suggest | run |
+| `todo` | implement it, when the project has an owner who is not mid-turn | dispatch |
+| any remote item | open it in the browser | open |
+| nordhealth: the user's open MR with a `start-review-app` manual job | start the review app | run |
+
+- **open**: the live view's own keys (`R`, `?`, `o`).
+- **run**: one forge command through the item's connector, only with
+  `access = "write"` and only if the adapter has the method (GitLab:
+  merge, retry, add reviewer, play a job; GitHub: merge, add reviewer).
+  It records an `action` event.
+- **dispatch**: a message on the item for its project's owner; the item
+  turns `agent·reply` and the bus wakes the owner's idle session. With
+  no session, the answer says so and her next session's first look
+  prints it.
+- **draft**: a dispatch asking the owner to draft a reply and send it
+  back as the answer, not to post it.
+
+Agents only list actions; they may do the work an action names
+themselves ("hand the rebase to the agent": rebase it).
+
+The nordhealth rules keep dashgpt's own action engine beside this:
+`track_work_actions` lists what to do next in dashgpt's order, and the
+agent's tasks are `task_flagged` and `task_resolved` events. It only
+proposes; outward steps go through the agent after the user's OK.
+
+---
+
+## 14. The MCP surface
+
+`bin/track-mcp` serves the tools over stdio. Every write goes through
+`track/changes.py` in one transaction and records events with the
+caller's `TRACK_AGENT` as actor. A tool without a project uses the one
+the server's folder resolves to.
+
+| group | tools |
+|---|---|
+| read plans | `track_projects`, `track_list [active]`, `track_show [id]`, `track_next` |
+| state | `track_set id state [reason]`, `track_handoff id text next` |
+| notes | `track_note text [id] [kind]` (note, decision, open, status) |
+| plan shape | `track_add`, `track_split`, `track_update`, `track_move` (where, under), `track_bulk` |
+| projects | `track_new name [repos] [under]`, `track_owner`, `track_retire`, `track_revive`, `track_rename_project` |
+| decisions | `track_decision_ask`, `track_decisions`, `track_decision_answer`, `track_decision_reply`, `track_decision_withdraw` |
+| remote cache | `track_now`, `track_items`, `track_item`, `track_sync`, `track_refresh` |
+| links, burial | `track_link a b [title] [remove]`, `track_bury`, `track_unbury` |
+| review, messages | `track_review_threads`, `track_review_reply` |
+| actions | `track_actions [id]` |
+| nordhealth rules | `track_work_actions`, `track_tasks`, `track_action_propose`, `track_action_status`, `track_item_note`, `track_may_nudge`, `track_nudge`, `track_addressing`, `track_reviewers`, `track_rotation`, `track_rotation_cache`, `track_reviewer_available`, `track_merge_check` |
+| ask the user first | `track_delete`, `track_delete_project` |
+
+**Agents plan freely.** There is no wip limit, no start order, no
+proposal step, no split budget and no replan approval: agents add,
+split, reorder and finish work as it needs. Only `track_delete` and
+`track_delete_project` ask the user, through MCP elicitation, to approve
+the exact change; a client that cannot ask changes nothing. Agents
+create projects only when the user asked.
+
+`track_handoff` ends a step, writing the note and saying whose move it
+is in one call: `review` (with a range or branch) → `user·review`, or
+`agent·land` when git review already covers it; `continue` →
+`agent·work`; `blocked` (with a reason) → `hold`; `ask` (with a
+question) → a decision, `user·ask`. `track_note kind=handoff` is refused,
+so a handoff always moves the state. `track_set` takes the seven words;
+`hold`, `none`, `user` and `other` need a reason, a listed word or a
+line for people.
+
+Reads never fetch: they answer from the cache and kick a background sync
+when the last one is older than 5 minutes.
+
+---
+
+## 15. The guard and the stop hook
+
+**The guard** (`track-guard.py`, PreToolUse in both Claude config dirs
+and in Codex): the database changes only through track. It denies
+Edit, Write, MultiEdit, NotebookEdit and Codex's `apply_patch` on
+`inbox.sqlite` and its `-wal`, `-shm` and `-journal` files, and shell
+commands that name them (or run in their folder) and look like a write:
+`sqlite3` without `-readonly`, `rm`, `mv`, `cp`, redirects, `tee`,
+`python` and the like. `track` itself and `sqlite3 -readonly` pass. It
+also denies setting `TRACK_ADMIN` in a command or in a file outside
+track's own source: a session the user starts with `TRACK_ADMIN=1` gets
+everything through, for one-off repairs, so only the user sets it.
+
+**The stop hook** (`bin/track-stop-hook`, Claude Code only) keeps the
+board from drifting. When the agent ends a turn, it finds the session's
+item (folder → identity → project → branch) and blocks the stop once
+when the item is the agent's, the turn made commits on its branch or
+wrote a note, and no claim event (handoff, status, ask, answer) came
+after them. The agent then has to say whose move it is. With
+`stop_hook_active` set it lets go; anything unexpected lets the stop
+through. It is one forced tool call, and only when the agent forgot.
+
+---
+
+## 16. What stays out
+
+- **No daemon and no forge polling** beyond `react`'s 30-minute merge
+  watch. Sync runs when something kicks it.
+- **No starting or steering agents.** track never starts a session,
+  arranges windows or types into a harness. A dispatched action is a
+  message the owner's session hears.
+- **No remote editing UI.** No changing Linear or Jira status, assignees
+  or labels. The only outward commands are the `run` actions, behind `y`
+  and `access = "write"`.
+- **No mirroring of forge discussions.** Only whose move it is and a
+  one-line excerpt; the text stays on the forge, and ↩ with `o` gets
+  there.
+- **No custom workflows or fields.** The words and reasons are fixed;
+  per identity, states can only be turned off.
+- **No grouping of remote tickets under local projects by default.** A
+  remote item's grouping comes from its source (its Linear project or
+  parent). The user or an agent may place one by hand (`track_move
+  under=`), and that placement is an event.
+- **No dependency or deadline scheduling.** Due dates are shown and
+  sort the headings; nothing more.
+- **No rebuilding git review.** track is a store behind it and asks it
+  what is approved.
+- **Reviewer rotation and the code-owner gate stay in the nordhealth
+  plugin** (`rules/nordhealth.py`, `rules/routing.py`). Deleting the
+  plugin breaks nothing else.
+- **No markdown or git mirror** of the store. Use the daily snapshots
+  and `track <project> --plain`.
+
+### Not built yet
+
+- Jira: a `jira` connector syncs nothing and says so; it waits on how
+  track may reach wpp's Jira.
+- The draft action dispatches the request; posting the drafted reply on
+  `y` is not built.
+- GitHub adapters cannot retry a pipeline.
+- The sessions strip does not count an agent's subagents.

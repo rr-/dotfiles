@@ -5,216 +5,165 @@ description: The user's private progress tracker for big multi-session work (por
 
 # Tracking big work with `track`
 
-The user tracks **big** pieces of work only: anything that outlives one
-session or one PR (a game port, a module spread over several PRs, an agent
-chain, a feature with a header round). Bug fixes, one-offs, small PRs,
-questions and CI fixes are **not** tracked; when one happens inside a tracked
-ticket, it is one line in that ticket's note ("#44 fixed the stage test
-leak"). Never create a project on your own, and never grow the plan beyond
-what the rules below allow: suggest it ("this looks like several PRs, track
-it?") and let the user decide.
+The user tracks **big** work only: anything that outlives one session or
+one PR (a game port, a module over several PRs, an agent chain). Bug
+fixes, one-offs, small PRs and CI fixes are not tracked; inside a
+tracked ticket they are one line of its note ("#44 fixed the stage test
+leak"). Never create a project on your own: suggest it ("this looks like
+several PRs, track it?") and let the user decide.
 
-Everything is private and local: one sqlite file,
-`~/.config/track/inbox.sqlite`. There are no commits: every tool call is
-recorded as events (status changes, notes, handoffs, decisions and their
-talk), so the history is complete without git. The first run each day
-snapshots the file to `~/.config/track/backups/` (14 days kept).
+One sqlite file, `~/.config/track/inbox.sqlite`, holds local plans and a
+cache of the user's forges (GitLab MRs, GitHub PRs, Linear issues). Every
+tool call is recorded as events; there are no commits. The design is in
+`~/dotfiles/opt/track/DESIGN.md`.
 
-## Layout
+## What is in it
 
-`track` lives in `~/dotfiles/opt/track`: `bin/track` is the user's live
-view (terse text when piped), `bin/track-mcp` the MCP server you change
-things through. `~/.config/track/config.toml` names the identities
-(private, nordhealth, wpp) and their folders; a folder resolves to an
-identity, then to the project whose repos hold it, then to the ticket its
-git branch belongs to.
+- **Projects** are plans; a top-level project is a tab in the user's live
+  view and has an **owner**, the agent that rows it (`kuu`, `koko`, or
+  the user). Only the owner's sessions hear a project's news.
+- **Local tickets** nest to any depth: `id` (a short slug), `item` (at
+  most 100 characters), `size` (S, S–M, M, M–L, L, L–XL, XL; weights the
+  progress bar), a claimed state, notes, and a one-to-three line status.
+- **Remote tickets and change requests** are a read-only cache a
+  background sync keeps. Reads never fetch.
 
-A project holds one ticket table, its prose (why, decisions, process,
-"Now"), notes per ticket and on the project, its repository paths, and
-its decisions. The ticket table is the only source of status. Its columns:
+A folder resolves to an identity (private, nordhealth, wpp), then to the
+project whose repos hold it, then to the ticket its git branch belongs
+to. Tools without `project` use that.
 
-| column | meaning |
-|---|---|
-| `id` | short slug, lowercase-dashes; the ticket's name everywhere |
-| `parent` | the group it belongs to; empty for a top-level ticket |
-| `item` | what it is, for humans; at most 100 characters, details go in a note |
-| `size` | S, S–M, M, M–L, L, L–XL, XL — weights the progress bar |
-| `status` | whose move, one of seven words: `todo` ⚪ nobody's yet · `agent` 🔵 an agent's or a machine's · `user` 🔴 the user's (👁 a review) · `other` 🟡 someone else's · `hold` ⏸ parked · `done` 🟢 · `none` ➖ not yours or out of scope; with a reason (`agent·work`, `agent·land`, `user·review`, `user·task`, ...) and a line saying why |
-| `origin` | how a ticket came in; set once, never changed |
+## States
 
-Extra columns (e.g. `decomp`) are allowed and kept. Plans nest to any
-depth: adding under a leaf makes it a group. A group's status comes from its leaves, and its item
-says what done means. Siblings keep their place in the table; `track_move`
-reorders them and a new ticket goes after its last sibling. The bar is
-completed leaf weight: done counts 1, every other word but none counts 0, weighted by
-size; none is left out.
+Every item has one state, saying whose move it is, with a reason:
 
-Every view draws the same dot for an item, resolved on read from its
-claim, decisions, messages and linked PRs: 🔴 the user's (❓ a question,
-↩ a reply, ✗ CI, ⇥ merge it, ! anything else), 👁 ready for their
-review, 🔵 an agent's, 🔀 merging, 🟡 someone else's, ⭕ a parent with
-something of the user's below. The count is the user's own items: the
-red dots and 👁 marks. Keep the claim true.
+| state | whose move | reasons |
+|---|---|---|
+| `todo` ⚪ | nobody's yet | |
+| `agent` 🔵 | an agent's or a machine's | `work`, `reply` (the user wrote), `land`, `merging` 🔀, `ci` |
+| `user` 🔴 | the user's | `ask` ❓, `review` 👁, `reply` ↩, `ci` ✗, `merge` ⇥, `conflict draft manual reviewer task work` ! |
+| `other` 🟡 | someone else's | `review author draft maintainers nudge qa work` |
+| `hold` ⏸ | parked | any words: why |
+| `done` 🟢 | finished | `merged closed` |
+| `none` ➖ | not the user's business | `scope linked retired` |
 
-NOW ends with a strip of the agents' sessions: each one's tmux window,
-working, idle or gone, minutes since its last prompt or tool call, the
-projects it hears about and what it is doing. The hooks fill it (your
-last prompt or tool call, at most every 30 s); nothing to report by hand.
-
-## Rules
-
-- **Freedom:** add, split, reorder and finish work in any order, with as
-  many leaves in progress as the work needs. `track_next` lists what is
-  started and the first todos. A blocked todo is set to hold with its
-  reason.
-- **Deletion:** never add or delete projects, and delete only when the user
-  asked; `track_delete` and `track_delete_project` ask them to approve.
-- **Handoff:** every step ends with `track_handoff`, which writes the note
-  *and* says whose move it is, in one call. Never just say "you can review"
-  in chat: the ticket would stay agent·work. A Stop hook blocks the end of a turn
-  once when the session's ticket is `agent` and the turn committed on its
-  branch or wrote a note without a handoff after it.
+You claim a local ticket's state; track adds what it knows on top, on
+read: an open decision makes it `user·ask`, a message waiting on you
+`agent·reply`, a linked PR on auto-merge `agent·merging`. When every
+linked PR is merged and its branch is in the target, sync stores `done`
+by itself. Remote items derive their state from the forge. The user's
+count is the items whose own state is `user`. Keep the claim true.
 
 ## Tools
 
-All take an optional `project`; without it they use the project the
-session's folder resolves to.
-
 ```
-track_projects                  every project, one bar each
-track_list [active]             the ticket tree (🗒 = has notes); active: only live leaves (user, agent, other) + last note line
-track_show [id]                 a ticket's row, children and notes — read it before working on a ticket;
-                                no id: the project's own notes
-track_next                      the live leaves and the first todos
-track_handoff id text next      end of a step; next is required:
-                                  review   + range or branch: ready for the user's review (user·review)
-                                  continue                    you or the next session carry on (agent·work)
-                                  blocked  + reason           held with the reason (status hold)
-                                  ask      + question         opens a decision for the user on the ticket
-                                    (options, pick, context as track_decision_ask)
-track_set id state [reason]     todo agent user other hold done none; hold, none, user and other need a reason (a word like land, task, or a line); `user` + a line flags a check only the user can make
-track_note text [id] [kind]     kind: note, decision, open, status; no id: a note on the project
-                                (handoffs go through track_handoff; kind=handoff is refused)
-track_add id size item [parent] [links] a todo ticket after its last sibling
-track_split id pieces           a leaf into [{id, size, item}]
-track_update id changes         {item, size, id, parent ("-" top level), extra column}
-track_move id where [other]     top, bottom, before other, after other — among siblings
-track_move id under=X           under another ticket or project, any depth; "-" clears;
-                                works on remote items too (ENT-4391 under QA-1)
-track_bulk edits add=[...]      add tickets, then {id: {column: value}} (under= moves),
-                                all in one change: regroup old done tickets by adding
-                                group tickets and moving the done ones under them
-track_new name [repos] [under]  a project — only when the user asked; top level
-                                it is a tab, owned by you (TRACK_AGENT)
-track_owner project agent       hand a tab and all under it to another agent
-track_retire project            when the user says so ("retire th04"): its tab, its items
-                                in NOW and its sessions' news go; nothing is deleted, no
-                                approval needed; writes still work and say it is retired
-track_revive project            bring a retired project back exactly as it was
-track_decision_ask question ... a choice for the user; returns an id like q12
-track_decisions [status]        open decisions, one line each
-track_decision_answer id answer the user's answer given in chat
-track_decision_reply id text    your message under an open decision
-track_decision_withdraw id why  a question that no longer needs the user
-track_review_threads [repo]     the user's git review comments on commits, with replies
-track_review_reply ref text     answer one (e.g. "fixed in abc123"); never resolve it, the user does
-```
-
-Remote tickets and change requests (GitLab MRs, GitHub PRs, Linear issues)
-are a cache a background sync keeps; reads never fetch:
-
-```
-track_now                       what waits on whom, plans and remotes together
-track_items [kind] / track_item key   the cache, with each item's state
-track_sync                      start a sync, returns at once
-track_refresh key               fetch one item now (10 s at most), or start tracking one by URL
-track_link a b [title] [remove] link an item (key or project/ticket) with another
-                                or any URL (PR, issue, CI run, doc); the user's o opens it
+track_projects                    every project, one bar each
+track_list [active]               the ticket tree; active: live leaves + last note line
+track_show [id]                   a ticket's row, children and notes; no id: the project's notes
+track_next                        the live leaves and the first todos
+track_handoff id text next        end of a step; next is required:
+                                    review + range or branch  → user·review (agent·land if
+                                                                git review already approved it all)
+                                    continue                  → agent·work
+                                    blocked + reason          → hold
+                                    ask + question            → a decision (options, pick, context)
+track_set id state [reason]       one of the seven words; hold, none, user, other need a
+                                  reason (a listed word, or a line for people)
+track_note text [id] [kind]       note | decision | open | status (replaces the status lines);
+                                  no id: on the project; kind=handoff is refused
+track_add id size item [parent] [links]   a todo ticket; under a leaf makes it a group
+track_split id pieces             a leaf into [{id, size, item}]
+track_update id changes [links]   item, size, id, parent ("-" top level), extra columns
+track_move id [where other] [under]   among siblings (top, bottom, before, after), or under
+                                  another ticket or project at any depth ("-" clears);
+                                  works on remote keys too
+track_bulk [add] [edits]          many tickets in one change ({id: {column: value}}, under=)
+track_new name [repos] [under]    a project, only when the user asked; owned by you
+track_owner project agent         hand a project and all under it to another agent
+track_retire / track_revive project   hide a finished workstream / bring it back
+track_rename_project name new     only when the user asked
+track_decision_ask question [options pick ticket context]   returns q12
+track_decisions [status]          decisions, one line each
+track_decision_answer id answer   the user's answer given in chat
+track_decision_reply id text      your message under an open decision
+track_decision_withdraw id why    a question that no longer needs the user
+track_now [everything]            what waits on whom, plans and remotes together
+track_items [kind state query] / track_item key   the remote cache with states and links
+track_sync                        start a background sync; returns at once
+track_refresh key                 fetch one item now (10 s), or start tracking one by URL
+track_link a b [title] [remove]   link items (key or project/ticket) or attach any URL
 track_bury key [reason] / track_unbury key   hide an item until it changes remotely
-track_actions [id]              what can be actioned: one item's recommended actions,
-                                or every red or todo row's in NOW
+track_review_threads [repo]       the user's git review comments, with replies
+track_review_reply ref text       answer a review thread, or a message (ref m12)
+track_actions [id]                recommended actions of one item, or of NOW's red rows
+track_delete ids / track_delete_project name   the user approves in the client first
 ```
 
-`track_actions` only lists. Each action names its executor: `open` (git
-review, the decision panel, the browser), `run` (one forge command such as
-merge or retry, only through a connector with write access), `dispatch` (a
-message for the project's owner) or `draft` (a dispatch asking the owner
-for a reply draft). The user runs one from the live view (`a`, `A`, then
-`y`); you never run them, but you may do the work an action names yourself
-("hand the rebase to the agent": rebase it). A message one lands on your
-item arrives like any other (below).
-
-With the nordhealth rules: `track_work_actions` is what to do next,
-`track_tasks` the tasks flagged with `track_action_propose`;
-`track_reviewers` whom to ask; before any nudge, `track_may_nudge` right
-before sending, send only after the user's OK, then `track_nudge`. Nothing
-here sends, merges or comments on a forge.
-
-Everything the user wrote since the session last looked (decision
-answers, replies, review comments and verdicts) arrives through the
-`track inbox --session` hook as prompt context; act on it.
-
-A line `message on opentouhou-cases#2: "..." (answer with
-track_review_reply ref=m12)` is a message the user landed on that item
-for whichever agent works in its repository: you. The item stays blue
-(an agent's move) until you answer: do what it asks, or say why not,
-then `track_review_reply(ref="m12", text=...)` in the same thread. The
-next session in that repository gets it again until someone answers.
-
-These two ask the user to approve the exact change list (MCP elicitation)
-before they change anything; a decline, or a client that cannot ask, changes
-nothing:
-
-```
-track_delete ids                tickets with their notes, a group with all its leaves — only when the user asked
-track_delete_project name       a whole project with its notes — only when the user asked
-```
-
-`track` on the command line only reads: `track --here` (what the
-SessionStart hook prints), `track now` (the user's red items),
-`track <project> --plain`, `track --json`, `track log <project>`. The
-live view (`track` in a terminal) is the user's: `e`/`E` edit notes and
-the plan in their editor, `d` then `y` deletes a
-ticket (or, on the project list, a whole project), Tab and 0-3 filter by identity.
-
-Direct writes to `~/.config/track/inbox.sqlite` (and its -wal and -shm
-files) are blocked by a hook: no `sqlite3` writes, no Edit, `rm`, `mv` or
-redirects there. Reading with `sqlite3 -readonly` is fine. Prose in a
-project's plan (decisions, "Now", process) is the user's to edit from the
-live view (`E`); when it must change, tell the user what to change.
-Admin work the hook blocks (a repair, say) runs
-only in a session the user started with `TRACK_ADMIN=1`; never set it
-yourself, ask.
+With the nordhealth rules: `track_work_actions` (what to do next),
+`track_tasks`, `track_action_propose`, `track_action_status`,
+`track_item_note`, `track_addressing` (you are on it), `track_reviewers`,
+`track_merge_check`. Before any nudge: `track_may_nudge` right before
+sending, send only after the user's OK, then `track_nudge`.
 
 ## When to write
 
-- **Session start in a tracked repo:** the hook prints the tickets an agent holds.
-  Before working on one, `track_show` it and pick up from its last handoff
-  instead of asking the user to re-explain.
-- **At the end of every step of a tracked ticket**, `track_handoff`:
-  what happened and what is next — agent report summary, PR number,
-  branch/worktree, checks run, the next concrete action — written so a
-  fresh session (or a fork) can continue from it alone, and `next` saying
-  whose move it is. `next=review` with the range or branch the moment it
-  is ready for the user's review.
-- **Other notes**, one `track_note` each:
-  - `decision`: what the user decided and why, in one or two lines.
-  - `open`: an unresolved question, an unverified assumption, a deferred
-    quirk, something a later ticket must remember.
-  - `note`: anything else worth keeping.
-  Notes about the project as a whole go to `track_note` without an id.
-- **State:** `track_set id agent` when work on it starts (headers drafted,
-  agent sent); `user·review` through `track_handoff next=review`; back to
-  `agent` when the review asks for changes; `agent land` once approved
-  (merging and merged follow from its PRs); `done` when its last PR is
-  merged; `hold` with the reason when it is blocked or the user defers it.
-- **Subagents:** a brief may point the agent at `track_show <id>` output.
-  The agent does not write to track; you summarise its report into a
-  `track_handoff`.
+- **Session start in a tracked repo:** the hook prints the tickets and
+  what waits on you. `track_show` a ticket before working on it and pick
+  up from its last handoff instead of asking the user to re-explain.
+- **Work starts:** `track_set id agent`.
+- **End of every step:** `track_handoff`, written so a fresh session can
+  continue from it alone: what happened, PR number, branch or worktree,
+  checks run, the next concrete action. `next=review` with the range or
+  branch the moment it is ready for the user. Never just say "you can
+  review" in chat. A Stop hook blocks the end of a turn once when your
+  ticket is `agent`, the turn committed or noted, and no handoff
+  followed.
+- **Approved:** `track_set id agent land`, then land it. Merging and done
+  follow from the PRs.
+- **Blocked or deferred:** `track_handoff next=blocked` or `track_set id
+  hold` with the reason.
+- **Other notes:** `decision` (what the user decided and why), `open`
+  (an unresolved question or assumption a later ticket must remember),
+  `note` (anything else), `status` (where it stands, in the user's terms;
+  write it whole when it changes).
+- **Subagents** do not write to track; summarise their report into your
+  handoff.
 
-Notes are for the two of you: bullets, no prose, no pasted logs or diffs,
-no restating the ticket. Link by reference (`#49`, `abc1234`,
-`src/th07/player/chain.c:35`). One line per fact.
+Notes are bullets, one fact per line: no prose, no pasted logs or diffs,
+no restating the ticket. Refer by `#49`, `abc1234`, `src/file.c:35`.
+
+**Planning is free:** add, split, reorder, nest and finish in any order,
+as many in progress as the work needs. To tidy history, add group
+tickets and move the done ones under them in one `track_bulk`. To move a
+ticket to another project, `track_move id under=<project>` or
+`under=<project>/<slug>`: its subtree, notes, decisions and links go
+along. Link a PR, issue, CI run or doc with `track_link`; the user's `o`
+opens it.
+
+## What reaches you
+
+The hooks bring you what the user did since you last looked: decision
+answers and replies, git review comments and verdicts, messages on
+items, review results, state changes that hand you work (`agent·land`,
+`agent·reply`), and forge facts (merged, pipeline, conflicts). An idle
+session is woken for the ones that need an answer. Act on them.
+
+- **A git review comment:** fix it, then `track_review_reply` with the
+  commit. Never resolve a thread; the user does.
+- **A review closed with comments:** the ticket is `agent·reply`; work
+  through them and hand off with `next=review` again.
+- **A review approved, nobody working:** the ticket is `agent·land`;
+  land it.
+- **A message** (`message on X: "..." (answer with track_review_reply
+  ref=m12)`): do what it asks or say why not, then answer in the same
+  thread. The item stays blue until someone answers.
+
+`track_actions` only lists: `open`, `run` (one forge command, only
+through a connector with write access), `dispatch` (a message for the
+owner) and `draft` (asking the owner for a reply draft, not to post it).
+The user runs them from the live view after a `y`. You never run them,
+but you may do the work one names yourself. Nothing in track sends,
+merges or comments on a forge for you; outward steps are yours, after
+the user's OK.
 
 ## Where a question goes
 
@@ -222,30 +171,30 @@ no restating the ticket. Link by reference (`#49`, `abc1234`,
 |---|---|
 | blocks your next step while the user is at the keyboard | chat |
 | outlives the session, needs context, or comes up while they are away | `track_decision_ask` (or `track_handoff next=ask`) |
-| about specific lines or a specific commit | a git review comment |
-| "please look at this" (not a question) | `track_handoff next=review` with the range |
+| about specific lines or a commit | a git review comment |
+| "please look at this" | `track_handoff next=review` with the range |
 
-When a chat question goes unanswered at session end, or the user says
-"later", file it as a decision. When the user answers a filed decision in
-chat, record it with `track_decision_answer` (`by: chat`). Never ask the
-same thing in both places.
+An unanswered chat question at session end, or a "later", becomes a
+decision. An answer to a filed decision given in chat is recorded with
+`track_decision_answer`. Never ask the same thing in both places.
 
-## Writing a decision for the user
+**Writing a decision:** the user reads it cold, hours later. The question
+is one plain sentence, no ids or codes, one choice per decision. The
+context opens with the story in prose (what was wrong or asked, what was
+looked at, what the proposal changes), then the details, then the
+options: short phrases saying what happens, and which you would pick and
+why.
 
-The user reads a decision cold, often hours later. Write it as a person
-explaining a choice to a colleague, not as notes.
+## Rules
 
-- The question is one plain sentence a person would say out loud, with
-  no ids, no abbreviations like q1/q2, no type names unless the choice
-  is about that name. Ask one thing; several unrelated choices are
-  several decisions.
-- The context starts with the story in prose: what was wrong or what
-  the user asked for, what was looked at, what the proposal changes and
-  what it gets rid of. Only then the details (a short header block, a
-  list), and last the options with what each one means in practice and
-  which one I'd pick and why.
-- Options are short phrases a person can pick without decoding: say
-  what happens ("keep it inside the title screen"), not codes ("q2
-  page").
-- Never lead with the question and leave the reasons in scraps after
-  it; never paste a survey's shorthand.
+- Never write the database directly. A hook blocks `sqlite3` writes,
+  Edit, `rm`, `mv` and redirects on `inbox.sqlite` and its -wal/-shm
+  files; `sqlite3 -readonly` and `track --plain` are fine.
+- `TRACK_ADMIN=1` is the user's, for one-off repairs in a session they
+  start. Never set it; ask.
+- Never add, retire, hand over or delete projects unless the user asked.
+  Deletes ask the user to approve the exact list.
+- A project's plan prose is the user's to edit (`E` in the live view);
+  say what to change.
+- The command line reads: `track --here`, `track now`, `track <project>
+  --plain`, `track --json`, `track log <project>`, `track show KEY`.
