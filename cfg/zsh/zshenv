@@ -108,7 +108,8 @@ atl() {
 
 _codex-account() {
     local account="$1"
-    shift
+    local sandbox="$2"
+    shift 2
     local codex_root="$HOME/.codex"
     local account_home="$codex_root/accounts/$account"
     local shared
@@ -121,20 +122,21 @@ _codex-account() {
             (umask 077; cp "$codex_root/auth_$account.json" "$account_home/auth.json") || return
         fi
     fi
-    for shared in config.toml AGENTS.md instructions.md themes skills rules plugins; do
+    for shared in config.toml hooks.json AGENTS.md instructions.md themes skills rules plugins; do
         if [[ ! -e "$account_home/$shared" && ! -L "$account_home/$shared" ]]; then
             ln -s "$codex_root/$shared" "$account_home/$shared" || return
         fi
     done
 
-    CODEX_HOME="$account_home" live-palette codex \
+    CODEX_HOME="$account_home" TRACK_AGENT=koko live-palette codex \
         -c 'cli_auth_credentials_store="file"' \
-        --sandbox workspace-write -a never "$@"
+        --sandbox "$sandbox" -a never "$@"
 }
 
-c-nh() { _codex-account nh "$@" }
-c-api() { _codex-account api "$@" }
-c-web() { _codex-account web "$@" }
+c-nh() { _codex-account nh workspace-write "$@" }
+c-api() { _codex-account api workspace-write "$@" }
+# Koko: full access, the way she is always run.
+c-web() { _codex-account web danger-full-access "$@" }
 
 claude-nh() {
     export CLAUDE_CONFIG_DIR=~/.claude-nh
