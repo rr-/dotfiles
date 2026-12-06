@@ -964,23 +964,18 @@ class App:
             if self.delete_project and self.chosen_project():
                 self.ask_delete_project()
             return True
+        parsed = self.prefix.feed(key)
+        if parsed is None:
+            return True
+        count, key = parsed
         session = self.chosen_strip() if self.on_now() else None
-        if (
-            session is not None
-            and self.sessions is not None
-            and not self.prefix.active
-            and key in ("g", "enter")
-        ):
-            # g (or Enter) on a session line selects its tmux window.
+        if session is not None and self.sessions is not None and key in ("enter", "gw"):
+            # Enter or gw on a session line selects its tmux window.
             try:
                 self.message = self.sessions.goto(session)
             except OSError as error:
                 self.message = str(error)
             return True
-        parsed = self.prefix.feed(key)
-        if parsed is None:
-            return True
-        count, key = parsed
         if key in ("j", "down", "+"):
             self.chosen = min(self.chosen + (count or 1), last)
         elif key in ("k", "up", "-"):

@@ -196,19 +196,31 @@ def test_now_ends_with_the_sessions_strip(tmp_path) -> None:
     )
 
 
-def test_g_on_a_session_line_selects_its_window() -> None:
+def test_enter_or_gw_on_a_session_line_selects_its_window() -> None:
     went: list[str] = []
     app = strip_app(went)
-    app.key("g")  # on NOW's own line: a g command starts, nothing is selected
-    app.key("g")
-    assert went == []
     app.key("j")
-    app.key("g")
+    app.key("enter")
     assert went == ["%3"]
     assert app.message == "went to kuu"
     app.key("j")
-    app.key("enter")
+    app.key("g")
+    app.key("w")
     assert went == ["%3", "%7"]
+
+
+def test_g_stays_a_prefix_on_a_session_line() -> None:
+    went: list[str] = []
+    app = strip_app(went)
+    app.key("G")
+    assert app.chosen_strip() is not None
+    app.key("g")
+    app.key("g")
+    assert app.chosen == 0 and went == []
+    app.key("G")
+    app.key("g")
+    app.key("t")
+    assert app.tab_at == 1 and went == []
 
 
 def test_the_tab_header_shows_its_owners_session() -> None:

@@ -123,7 +123,7 @@ NOW (the items whose move it is, yours first)
                    connector failed; sync runs in the background
 
 sessions (the strip at NOW's end: one line per agent session)
-  g Enter          go to the session's tmux window (selects it only)
+  Enter gw         go to the session's tmux window (selects it only)
                    each line: window, working / idle / gone, minutes
                    since its last prompt or tool call, the projects it
                    hears about, what it is doing; ⚠ working with no
