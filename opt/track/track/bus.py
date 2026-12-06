@@ -12,7 +12,8 @@ issues it touched, and returns at once. react fetches each one again, so
 NOW shows the change within seconds instead of at the next sync.
 
 The same hook brings the session its unread news (track inbox) as
-additional context, and marks it active so its waiter stops.
+additional context, and marks it active so its waiter stops; at most
+every 30 s it also notes what the call was, for the live view's strip.
 
 The hook part imports only the standard library; nothing here may block
 or fail the tool call.
@@ -232,7 +233,10 @@ def news(payload: dict[str, Any], db: Path | None = None) -> str:
         with inbox.delivery_lock(session, wait=False) as held:
             if not held:
                 return ""
-            row = sessions.register(store, payload, full=False)
+            doing = sessions.doing_of(payload) if sessions.due(session) else ""
+            row = sessions.register(store, payload, full=False, doing=doing)
+            if doing:
+                sessions.moved(session)
             if row is None or not seen.exists():
                 return ""
             lines, left = inbox.news(store, row, seen)

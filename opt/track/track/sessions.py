@@ -41,6 +41,9 @@ AGENTS = {"claude": "kuu", "codex": "koko"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 THREAD_WINDOW = 600  # seconds between a rollout's start and the session's
 QUIET = 24 * 3600  # a Codex rollout untouched this long: the session is over
+DOING_EVERY = 30  # seconds between two tool calls' doing lines of a session
+DOING_WIDTH = 100
+FILE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit")
 
 
 # Which news wakes an idle agent. Slice 3 renames the states; only the
@@ -126,6 +129,84 @@ def harness_pid(name: str, start: int | None = None) -> int | None:
     return None
 
 
+def doing_of(payload: Mapping[str, Any]) -> str:
+    """One line on what the session does: its prompt, quoted, or its tool
+    call ("Bash: pytest -q", "Edit track/x.py"); "" for neither."""
+    from .bus import SHELLS, shell_command
+
+    prompt = str(payload.get("prompt") or "").strip()
+    tool = str(payload.get("tool_name") or "")
+    given = payload.get("tool_input") or {}
+    if prompt:
+        said = f"“{prompt.splitlines()[0]}”"
+    elif tool in SHELLS:
+        said = f"{tool}: {shell_command(given)}"
+    elif not tool:
+        return ""
+    elif not isinstance(given, dict):
+        said = tool
+    elif tool in FILE_TOOLS and (
+        path := given.get("file_path") or given.get("notebook_path")
+    ):
+        cwd = str(payload.get("cwd") or "")
+        path = str(path)
+        if cwd and path.startswith(cwd.rstrip("/") + "/"):
+            path = path[len(cwd.rstrip("/")) + 1 :]
+        said = f"{tool} {path}"
+    else:
+        name = tool.removeprefix("mcp__").replace("__", ".")
+        what = next(
+            (
+                str(given[k])
+                for k in ("description", "pattern", "query", "url", "id")
+                if given.get(k)
+            ),
+            "",
+        )
+        said = f"{name} {what}" if what else name
+    said = " ".join(said.split())
+    return said if len(said) <= DOING_WIDTH else said[: DOING_WIDTH - 1] + "…"
+
+
+def doing_stamp(id: str) -> Path | None:
+    """The file whose time says when the session's doing line last moved."""
+    from .inbox import session_file
+
+    try:
+        return session_file(id).with_suffix(".doing")
+    except ValueError:
+        return None
+
+
+def due(id: str, at: float | None = None) -> bool:
+    """Whether a tool call may set the session's doing line: the last move
+    is DOING_EVERY seconds old."""
+    import time
+
+    stamp = doing_stamp(id)
+    if stamp is None:
+        return False
+    try:
+        written = stamp.stat().st_mtime
+    except OSError:
+        return True
+    return (time.time() if at is None else at) - written >= DOING_EVERY
+
+
+def moved(id: str, at: float | None = None) -> None:
+    """The session's doing line moved now (or at)."""
+    stamp = doing_stamp(id)
+    if stamp is None:
+        return
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+        if at is not None:
+            os.utime(stamp, (at, at))
+    except OSError:
+        pass
+
+
 def find_thread(codex_home: str, cwd: str, started: str) -> str:
     """The thread of the Codex rollout under codex_home that began in cwd
     near started; "" when none or more than one matches."""
@@ -193,11 +274,13 @@ def register(
     status: str = "working",
     full: bool = True,
     pid: int | None = None,
+    doing: str = "",
 ) -> sqlite3.Row | None:
     """Records the session a hook's payload names; returns its row, or None
     without a session id. A prompt or tool call (working) moves
-    last_active; full looks again at the folder, branch, item and pid,
-    which a row seen before skips unless its cwd moved."""
+    last_active, and doing, when given, replaces its line; full looks
+    again at the folder, branch, item and pid, which a row seen before
+    skips unless its cwd moved."""
     env = os.environ if env is None else env
     id = str(payload.get("session_id") or "")
     if not id:
@@ -206,11 +289,15 @@ def register(
     at = now()
     old = get(store, id)
     if old is not None and not full and old["cwd"] == cwd:
+        sets, args = ["status = ?"], [status]
+        if status == "working":
+            sets.append("last_active = ?")
+            args.append(at)
+        if doing:
+            sets.append("doing = ?")
+            args.append(doing)
         store.db.execute(
-            "UPDATE sessions SET status = ?"
-            + (", last_active = ?" if status == "working" else "")
-            + " WHERE id = ?",
-            (status, at, id) if status == "working" else (status, id),
+            f"UPDATE sessions SET {', '.join(sets)} WHERE id = ?", (*args, id)
         )
         return get(store, id)
     harness = old["harness"] if old is not None else harness_of(payload, env)
@@ -234,8 +321,8 @@ def register(
     with store.atomic():
         store.db.execute(
             "INSERT INTO sessions (id, harness, agent, codex_home, thread,"
-            " transcript, pid, cwd, branch, item, pane, status, started,"
-            " last_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " transcript, pid, cwd, branch, item, pane, status, doing, started,"
+            " last_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(id) DO UPDATE SET agent = excluded.agent,"
             " codex_home = excluded.codex_home, thread = excluded.thread,"
             " transcript = CASE WHEN excluded.transcript != ''"
@@ -243,6 +330,7 @@ def register(
             " pid = coalesce(excluded.pid, pid), cwd = excluded.cwd,"
             " branch = excluded.branch, item = excluded.item,"
             " pane = excluded.pane, status = excluded.status,"
+            " doing = CASE WHEN excluded.doing != '' THEN excluded.doing ELSE doing END,"
             " last_active = CASE WHEN excluded.status = 'working'"
             " THEN excluded.last_active ELSE last_active END",
             (
@@ -258,6 +346,7 @@ def register(
                 item,
                 env.get("TMUX_PANE", ""),
                 status,
+                doing,
                 at,
                 at,
             ),

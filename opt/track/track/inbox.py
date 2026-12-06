@@ -341,7 +341,7 @@ def delivery_lock(session: str, wait: bool = True) -> Iterator[bool]:
 
 
 def clean_stale(directory: Path, now: float) -> None:
-    for pattern in ("*.seen", "*.lock", "*.wait"):
+    for pattern in ("*.seen", "*.lock", "*.wait", "*.doing"):
         for path in directory.glob(pattern):
             try:
                 if now - path.stat().st_mtime > STALE_SECONDS:
@@ -545,7 +545,12 @@ def hook(store: Store, stdin: str, event: str = "UserPromptSubmit") -> str:
     seen = session_file(session)
     with delivery_lock(session):
         working = event != "SessionStart"
-        row = sessions.register(store, payload, status="working" if working else "idle")
+        doing = sessions.doing_of(payload) if working else ""
+        row = sessions.register(
+            store, payload, status="working" if working else "idle", doing=doing
+        )
+        if doing:
+            sessions.moved(session)
         if row is None:
             return ""
         if not seen.exists():
