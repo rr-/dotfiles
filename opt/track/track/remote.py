@@ -616,13 +616,53 @@ def unmerged(repo: str, branch: str, target: str) -> int | None:
     return None
 
 
-def landed(store: Store, cherry=unmerged) -> list[str]:  # type: ignore[no-untyped-def]
+def within(repo: str, branch: str, sha: str) -> bool:
+    """Whether branch's tip is sha or behind it: nothing on the branch
+    beyond what a change request with that head brought in."""
+    import subprocess
+
+    if not sha:
+        return False
+    for ref in (branch, f"origin/{branch}"):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", repo, "merge-base", "--is-ancestor", ref, sha],
+                capture_output=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if proc.returncode == 0:
+            return True
+    return False
+
+
+def branch_in(  # type: ignore[no-untyped-def]
+    repo: str, branch: str, heads: list[str], targets: set[str], cherry, inside
+) -> bool:
+    """Whether a ticket's branch is all in: merged whole with one of the
+    heads, or else no commit its one target lacks."""
+    if any(inside(repo, branch, head) for head in heads):
+        return True
+    if len(targets) != 1:
+        return False
+    left = cherry(repo, branch, next(iter(targets)))
+    return left is not None and left == 0
+
+
+def landed(  # type: ignore[no-untyped-def]
+    store: Store, cherry=unmerged, inside=within
+) -> list[str]:
     """Local tickets in a live state (user, agent, other) whose work has
     all landed, set done; says which moved. Landed means every linked
-    change request merged or closed, at least one merged, and none of the
-    ticket's branches holding a commit its target lacks: a ticket landing
-    as a chain of pull requests, opened one by one, stays until the last
-    one is in. When git cannot tell, it stays for its agent to mark."""
+    change request merged or closed, at least one merged, and each of the
+    ticket's branches either merged whole (its tip is, or is behind, a
+    merged change request's head: right for a stacked one, which merges
+    into another branch, and whatever the local origin/main knows) or
+    holding no commit its target lacks (git cherry, for one merged by
+    rebase or squash). A ticket landing as a chain of pull requests,
+    opened one by one, stays until the last one is in. When git cannot
+    tell, it stays for its agent to mark."""
     from . import changes
 
     links = graph(store)
@@ -654,11 +694,17 @@ def landed(store: Store, cherry=unmerged) -> list[str]:  # type: ignore[no-untyp
             if mr["state"] == "merged"
         }
         repos = store.repos(row["project"])
-        if not branches or not repos or len(targets) != 1:
+        if not branches or not repos:
             continue
-        (target,) = targets
-        left = [cherry(repos[0], branch, target) for branch in branches]
-        if any(n is None or n > 0 for n in left):
+        heads = [
+            str(remote_of(mr).get("head_sha") or "")
+            for mr in mrs
+            if mr["state"] == "merged"
+        ]
+        if not all(
+            branch_in(repos[0], branch, heads, targets, cherry, inside)
+            for branch in branches
+        ):
             continue
         merged = ", ".join(sorted(label(mr) for mr in mrs if mr["state"] == "merged"))
         actor = store.actor

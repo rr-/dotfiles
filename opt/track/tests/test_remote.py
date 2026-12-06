@@ -417,3 +417,68 @@ def test_an_open_mr_or_an_unsure_git_keeps_it(store) -> None:
     store.db.execute("UPDATE items SET state = 'merged' WHERE kind = 'mr'")
     assert rem.landed(store, cherry=lambda repo, branch, target: None) == []
     assert status() == "agent"
+
+
+def test_a_stacked_pr_lands_when_the_branch_is_its_merged_head(store) -> None:
+    # pr/th01-names merged into pr/th01-state-views, not main, and the
+    # local origin/main was behind: git cherry found 9 commits left.
+    seed(store, "oth", LANDING_PLAN, ["/repo"])
+    store.db.execute("UPDATE items SET identity = 'nordhealth'")
+    stacked = mr(1, source_branch="pr/t", state="merged", head_sha="h1")
+    stacked.mr["target_branch"] = "pr/base"
+    rem.write(store, CFG, GITLAB, stacked)
+    looked: list[tuple[str, str]] = []
+
+    def inside(repo: str, branch: str, sha: str) -> bool:
+        looked.append((branch, sha))
+        return sha == "h1"
+
+    moved = rem.landed(store, cherry=lambda repo, branch, target: 9, inside=inside)
+    assert moved == ["oth/t"]
+    assert looked == [("pr/t", "h1")]
+
+
+def test_a_branch_past_its_merged_head_waits(store) -> None:
+    status = landing(store, (1, "merged"))
+    assert (
+        rem.landed(
+            store,
+            cherry=lambda repo, branch, target: 2,
+            inside=lambda repo, branch, sha: False,
+        )
+        == []
+    )
+    assert status() == "agent"
+
+
+def test_within_asks_git_whether_the_branch_is_behind_the_head(tmp_path) -> None:
+    import subprocess
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "a")
+    git("switch", "-qc", "pr/t")
+    git("commit", "-q", "--allow-empty", "-m", "b")
+    head = git("rev-parse", "HEAD")
+    assert rem.within(str(tmp_path), "pr/t", head)
+    git("commit", "-q", "--allow-empty", "-m", "c")  # pushed after the merge
+    assert not rem.within(str(tmp_path), "pr/t", head)
+    assert not rem.within(str(tmp_path), "pr/t", "")

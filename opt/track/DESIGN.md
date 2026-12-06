@@ -189,14 +189,17 @@ claim comes from `track_set`, `track_handoff` or a key in the live view.
 6. else the claim.
 
 A merged PR never makes a ticket done on read. The **landed sweep**
-(`remote.landed`, run at the end of every sync) stores `done` with the
-actor `forge` once a live ticket's work is all in: every linked change
-request merged or closed, at least one merged, all into one target
-branch, and `git cherry` finding no commit of the ticket's branches that
-the target lacks (so a rebase merge counts). A ticket landing as a chain
-of PRs opened one by one stays live until the last is in. When git
-cannot tell (no branch link, no repository, several targets), the ticket
-stays for its agent to mark. Storing the result keeps the word and the
+(`remote.landed`, run at the end of every sync and after react refetches
+a change request) stores `done` with the actor `forge` once a live
+ticket's work is all in: every linked change request merged or closed,
+at least one merged, and each of the ticket's branches in. A branch is
+in when its tip is a merged change request's head or behind it (right
+for a stacked PR, which merges into another branch, and whatever the
+local `origin/main` knows), or else when `git cherry` finds no commit of
+it that the one target lacks (so a rebase or squash merge counts). A
+ticket landing as a chain of PRs opened one by one stays live until the
+last is in. When git cannot tell (no branch link, no repository), the
+ticket stays for its agent to mark. Storing the result keeps the word and the
 dot the same in every view, and in the events.
 
 ### 5.3 Change requests
