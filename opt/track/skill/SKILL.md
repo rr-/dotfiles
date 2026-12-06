@@ -56,6 +56,11 @@ review, 🔵 an agent's, 🔀 merging, 🟡 someone else's, ⭕ a parent with
 something of the user's below. The count is the user's own items: the
 red dots and 👁 marks. Keep the claim true.
 
+NOW ends with a strip of the agents' sessions: each one's tmux window,
+working, idle or gone, minutes since its last prompt or tool call, the
+projects it hears about and what it is doing. The hooks fill it (your
+last prompt or tool call, at most every 30 s); nothing to report by hand.
+
 ## Rules
 
 - **Freedom:** add, split, reorder and finish work in any order, with as

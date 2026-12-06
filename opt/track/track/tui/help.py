@@ -44,6 +44,7 @@ def legend() -> str:
         "header",
         '  🔴4 👁1  your moves and your reviews: what "need you now" counts',
         "  kuu koko the agent that owns the tab; its news goes only to her",
+        "  🔵 kuu working 2m  on the shown tab: its owner's session (⚪ idle, ➖ gone)",
         "",
     ]
     return "\n".join(lines) + "\n"
@@ -120,6 +121,14 @@ NOW (the items whose move it is, yours first)
                    with them shown)
                    the header says when sync last ran, and which
                    connector failed; sync runs in the background
+
+sessions (the strip at NOW's end: one line per agent session)
+  g Enter          go to the session's tmux window (selects it only)
+                   each line: window, working / idle / gone, minutes
+                   since its last prompt or tool call, the projects it
+                   hears about, what it is doing; ⚠ working with no
+                   tool call for 30m, no scope, or a Codex session with
+                   no thread (it cannot be woken); gone ones go after 1h
 
 other
   n                show or hide the notes panel

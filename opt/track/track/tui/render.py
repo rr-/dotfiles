@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import configparser
 import functools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from rich.align import Align
@@ -20,6 +20,8 @@ from rich.theme import Theme
 
 from ..decisions import MARK as ASKING
 from ..decisions import Decision
+from ..sessions import MARK as SESSION_MARK
+from ..sessions import Strip, ago
 from ..state import GLYPH as DOTS
 from ..state import tally as tally_of
 from ..tabs import Tab
@@ -409,14 +411,17 @@ def screen(
 
 def tab_bar(tabs: list[Tab], current: int) -> Text:
     """NOW 🔴3 👁2 │ oth-refactors kuu 👁2 │ th04 koko │ misc │ nordhealth 🔴3,
-    the current tab picked out; {N}gt switches to the Nth."""
+    the current tab picked out, with its owner's session (🔵 koko working
+    2m) when one hears about it; {N}gt switches to the Nth."""
     bar = Text()
     for index, tab in enumerate(tabs):
         if index:
             bar.append(" │ ", style="track.dim")
         style = "track.selected" if index == current else "track.dim"
         bar.append(tab.name, style=style)
-        if tab.owner:
+        if tab.agent and index == current:
+            bar.append(f" {tab.agent}")
+        elif tab.owner:
             bar.append(f" {tab.owner}", style="track.dim")
         waiting = tab.count - tab.review
         if waiting > 0:
@@ -484,14 +489,48 @@ def rule(title: str, width: int, style: str) -> Text:
     return head
 
 
+def strip_rows(found: list[Strip]) -> list[Text]:
+    """The sessions strip: per session its mark, agent, window, status, time
+    since it last acted, what it hears about, what looks wrong and what it
+    is doing, in aligned columns."""
+    agent = max((cell_len(s.agent) for s in found), default=0)
+    where = max((cell_len(s.window or s.pane) for s in found), default=0)
+    rows = []
+    for line in found:
+        heard = ", ".join(line.scope) or "—"
+        rows.append(
+            Text.assemble(
+                f"{SESSION_MARK[line.status]} ",
+                (line.agent.ljust(agent), "track.title"),
+                " ",
+                ((line.window or line.pane).ljust(where), "track.dim"),
+                " ",
+                (line.status.ljust(7), "" if line.status == "working" else "track.dim"),
+                " ",
+                (ago(line.minutes).rjust(3), "track.dim"),
+                "  ",
+                (heard, "track.dim"),
+                *(
+                    (f"  ⚠ {'; '.join(line.warnings)}", "track.error")
+                    if line.warnings
+                    else ()
+                ),
+                (f"  {line.doing}" if line.doing else ""),
+            )
+        )
+    return rows
+
+
 @dataclass
 class NowTree:
-    """NOW as dashgpt drew it, then the projects; sized when drawn."""
+    """NOW as dashgpt drew it, then the projects, then the sessions strip;
+    sized when drawn."""
 
     snapshots: list[Snapshot]
     now: list[NowLine]
     selected: int
     height: int
+    strip: list[Strip] = field(default_factory=list)
 
     def widths(self, width: int) -> tuple[int, int]:
         key = max(
@@ -566,6 +605,12 @@ class NowTree:
                 rows.append(
                     (Text("› " if here else "  ") + summary(snapshot, name_width), here)
                 )
+        if self.strip:
+            rows.append((rule("SESSIONS", width, "track.title"), False))
+            first = len(self.now) + len(self.snapshots)
+            for index, text in enumerate(strip_rows(self.strip)):
+                here = first + index == self.selected
+                rows.append((Text("› " if here else "  ") + text, here))
         body = max(1, self.height - 1)
         at = next((i for i, (_, chosen) in enumerate(rows) if chosen), 0)
         top = max(0, at - body + 1)
@@ -692,11 +737,12 @@ def overview_screen(
     title: str = "plan",
     status: str = "",
     facts: list[tuple[str, str]] | None = None,
+    strip: list[Strip] | None = None,
 ) -> Layout:
     """note None hides the plan panel. With now (even empty) the list is
-    NOW's tree then BOARD, and selected counts through NOW first; bar is
-    the tab bar, status the sync's age and errors, facts the
-    selected remote item's rows for the panel's grid."""
+    NOW's tree then BOARD then the sessions strip, and selected counts
+    through NOW first; bar is the tab bar, status the sync's age and
+    errors, facts the selected remote item's rows for the panel's grid."""
     header = (bar.copy() + Text("  ")) if bar is not None else Text("track")
     if now is not None:
         header.append_text(now_summary(now))
@@ -714,7 +760,7 @@ def overview_screen(
     )
     if now is not None:
         shape.layout["list"].update(
-            NowTree(snapshots, now, selected, shape.list_height)
+            NowTree(snapshots, now, selected, shape.list_height, strip or [])
         )
     else:
         top = max(0, selected - shape.list_height + 1)

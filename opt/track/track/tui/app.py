@@ -16,6 +16,7 @@ from rich.layout import Layout
 from rich.live import Live
 
 from ..decisions import Decision, ordered
+from ..sessions import Strip
 from ..tabs import Tab
 from .help import HELP, LEGEND
 from .model import Folds, NowLine, Prefix, Snapshot, View, fold
@@ -65,6 +66,7 @@ def run(
     links: Links | None = None,
     bury: Callable[[str, str, bool], str] | None = None,
     folds: Folds | None = None,
+    sessions: Sessions | None = None,
 ) -> None:
     """Opens on the project list, or straight in a project; escape goes back up.
 
@@ -80,7 +82,8 @@ def run(
     with each reload (it may start a background sync); message(project,
     ticket) lands a message, written in the editor, on the item for an
     agent and says what it did; facts(project, ticket) are a remote item's
-    (name, value) rows for the panel's grid.
+    (name, value) rows for the panel's grid; sessions, when given, are
+    the strip at NOW's end and how g goes to one's window.
     """
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError(
@@ -117,6 +120,7 @@ def run(
         links=links,
         bury=bury,
         folds=folds,
+        sessions=sessions,
     )
     if project is not None and tabs is not None:
         app.focus(project)
@@ -161,6 +165,16 @@ class Tabs:
     ) -> None:
         self.listing, self.lines, self.load = listing, lines, load
         self.home, self.owner = home, owner
+
+
+class Sessions:
+    """What the strip needs: the sessions worth a line (each look), and
+    going to one's tmux window, which says what it did."""
+
+    def __init__(
+        self, listing: Callable[[], list[Strip]], goto: Callable[[Strip], str]
+    ) -> None:
+        self.listing, self.goto = listing, goto
 
 
 class Links:
@@ -215,8 +229,12 @@ class App:
         links: Links | None = None,
         bury: Callable[[str, str, bool], str] | None = None,
         folds: Folds | None = None,
+        sessions: Sessions | None = None,
     ) -> None:
         self.console, self.interval = console, interval
+        # The sessions strip at NOW's end, as last listed.
+        self.sessions = sessions
+        self.strip: list[Strip] = []
         # The row's links, and the O picker's list and choice while open.
         self.links = links
         self.link_cache: tuple[tuple[str, str], list[Any]] | None = None
@@ -403,6 +421,16 @@ class App:
             return self.now_lines[self.chosen]
         return None
 
+    def chosen_strip(self) -> Strip | None:
+        index = self.chosen - len(self.now_lines)
+        if self.tabs is None:
+            index -= len(self.overview)
+        return self.strip[index] if 0 <= index < len(self.strip) else None
+
+    def on_now(self) -> bool:
+        """NOW is shown: the first tab, or the list without tabs."""
+        return self.view is None and (self.tabs is None or self.tab_at == 0)
+
     def chosen_project(self) -> Snapshot | None:
         if self.tabs is not None:
             return None
@@ -410,9 +438,10 @@ class App:
         return self.overview[index] if 0 <= index < len(self.overview) else None
 
     def last_entry(self) -> int:
-        if self.tabs is not None:
-            return max(0, len(self.now_lines) - 1)
-        return max(0, len(self.now_lines) + len(self.overview) - 1)
+        count = len(self.now_lines) + len(self.strip)
+        if self.tabs is None:
+            count += len(self.overview)
+        return max(0, count - 1)
 
     def focus(self, project: str) -> None:
         """Starts on the tab holding project (track PROJECT)."""
@@ -449,6 +478,13 @@ class App:
                     self.tab_at = min(self.tab_at, len(listed) - 1)
             if self.view is None or self.project is None:
                 overview, now = self.survey(), self.survey_now()
+                strip = (
+                    self.sessions.listing()
+                    if self.sessions is not None and self.on_now()
+                    else []
+                )
+                if strip != self.strip:
+                    self.strip, self.dirty = strip, True
                 if (overview, now) != (self.overview, self.all_now):
                     self.overview, self.all_now, self.dirty = overview, now, True
                     if self.tab_at == 0:
@@ -607,6 +643,7 @@ class App:
                 bar=bar,
                 title=f"{project}/{ticket}" if ticket else project or "plan",
                 status=self.status_text,
+                strip=self.strip if self.on_now() else [],
             )
         if self.asking:
             return screen(
@@ -926,6 +963,19 @@ class App:
         if key == "d" and not self.prefix.active:
             if self.delete_project and self.chosen_project():
                 self.ask_delete_project()
+            return True
+        session = self.chosen_strip() if self.on_now() else None
+        if (
+            session is not None
+            and self.sessions is not None
+            and not self.prefix.active
+            and key in ("g", "enter")
+        ):
+            # g (or Enter) on a session line selects its tmux window.
+            try:
+                self.message = self.sessions.goto(session)
+            except OSError as error:
+                self.message = str(error)
             return True
         parsed = self.prefix.feed(key)
         if parsed is None:

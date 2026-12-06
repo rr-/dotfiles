@@ -483,6 +483,97 @@ def scope(store: Store, row: sqlite3.Row) -> Scope:
     )
 
 
+# The strip: what each agent session is doing, at the end of NOW
+
+STUCK = 30  # minutes working without a tool call that earn a ⚠
+GONE_SHOWN = 60  # minutes a gone session stays on the strip
+MARK = {"working": "🔵", "idle": "⚪", "gone": "➖"}
+
+
+@dataclass(frozen=True)
+class Strip:
+    """One session's line on the strip."""
+
+    id: str
+    agent: str
+    harness: str
+    pane: str  # $TMUX_PANE, which g selects the window of
+    status: str  # working | idle | gone
+    minutes: int  # since its last prompt or tool call
+    doing: str
+    scope: tuple[str, ...]  # the projects it hears about; a repository's name
+    warnings: tuple[str, ...] = ()
+    window: str = ""  # the pane's tmux window, when the view knows it
+
+    def label(self) -> str:
+        """🔵 koko working 2m, as a tab's header shows its agent."""
+        return f"{MARK[self.status]} {self.agent} {self.status} {ago(self.minutes)}"
+
+
+def ago(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes}m"
+    if minutes < 48 * 60:
+        return f"{minutes // 60}h"
+    return f"{minutes // 1440}d"
+
+
+def strip(store: Store, at: float | None = None) -> list[Strip]:
+    """The agent sessions worth a line, working first, then idle, then gone
+    (ended, or its process is): a gone one only for an hour."""
+    import datetime
+    import time
+
+    at = time.time() if at is None else at
+    out = []
+    for row in store.db.execute("SELECT * FROM sessions"):
+        try:
+            then = datetime.datetime.fromisoformat(row["last_active"]).timestamp()
+        except ValueError:
+            continue
+        minutes = max(0, int((at - then) // 60))
+        status = row["status"]
+        if status == "ended" or not alive(row, at):
+            status = "gone"
+        if status == "gone" and minutes > GONE_SHOWN:
+            continue
+        found = scope(store, row)
+        heard = tuple(sorted(found.projects))
+        if not heard and found.repo:
+            heard = (Path(found.repo).name,)
+        warnings = []
+        if status == "working" and minutes >= STUCK:
+            warnings.append(f"no tool call for {ago(minutes)}")
+        if not heard:
+            warnings.append("no scope")
+        if row["harness"] == "codex" and not row["thread"]:
+            warnings.append("no thread: cannot be woken")
+        out.append(
+            Strip(
+                row["id"],
+                row["agent"],
+                row["harness"],
+                row["pane"],
+                status,
+                minutes,
+                row["doing"],
+                heard,
+                tuple(warnings),
+            )
+        )
+    order = {"working": 0, "idle": 1, "gone": 2}
+    return sorted(out, key=lambda s: (order[s.status], s.minutes, s.agent))
+
+
+def owner_line(found: list[Strip], owner: str, projects: tuple[str, ...]) -> str:
+    """The owner's session for a tab's projects, as its header shows it:
+    the busiest, most recent one that hears about them; "" for none."""
+    for line in found:
+        if line.agent == owner and set(line.scope) & set(projects):
+            return line.label()
+    return ""
+
+
 def pending(store: Store, found: Scope) -> list[dict[str, Any]]:
     """Items in the scope whose state waits on the agent (the first look)."""
     out = []

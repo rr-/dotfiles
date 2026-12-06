@@ -10,7 +10,7 @@ import subprocess
 import time
 from collections.abc import Callable
 
-from . import changes, config, links, messages, paths, reviews, tabs, tree
+from . import changes, config, links, messages, paths, reviews, sessions, tabs, tree
 from . import remote as rem
 from . import state as states
 from .model import TrackError
@@ -18,6 +18,7 @@ from .store import Store
 from .tui.model import NowLine, Snapshot, Ticket
 
 TICK = 60.0  # seconds between checks whether a background sync is due
+STRIP_EVERY = 5.0  # seconds between two looks at the sessions
 
 
 def age(since: str) -> str:
@@ -154,6 +155,64 @@ def browse(url: str) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+def windows() -> dict[str, str]:
+    """Each tmux pane's window, as index:name; nothing outside tmux."""
+    try:
+        out = subprocess.run(
+            [
+                "tmux",
+                "list-panes",
+                "-a",
+                "-F",
+                "#{pane_id}\t#{window_index}:#{window_name}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return dict(line.split("\t", 1) for line in out.splitlines() if "\t" in line)
+
+
+def session_strip(store: Store) -> list[sessions.Strip]:
+    """The strip's sessions, each with its pane's window."""
+    panes = windows()
+    return [
+        dataclasses.replace(line, window=panes.get(line.pane, ""))
+        for line in sessions.strip(store)
+    ]
+
+
+def goto(line: sessions.Strip) -> str:
+    """Selects the tmux window of the session's pane; never types into it."""
+    if not line.pane:
+        return f"{line.agent}'s session has no tmux pane"
+    result = subprocess.run(
+        ["tmux", "select-window", "-t", line.pane],
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+    )
+    if result.returncode:
+        return f"tmux: {result.stderr.strip() or 'no such window'}"
+    return f"went to {line.agent} in {line.window or line.pane}"
+
+
+def with_agents(found: list[tabs.Tab], strip: list[sessions.Strip]) -> list[tabs.Tab]:
+    """Each project tab with its owner's session, as its header shows it."""
+    return [
+        dataclasses.replace(
+            tab, agent=sessions.owner_line(strip, tab.owner, tab.projects)
+        )
+        if tab.owner
+        else tab
+        for tab in found
+    ]
 
 
 def item_links(
@@ -405,7 +464,7 @@ def live_view(
     store: Store, project: str | None, refresh: float, buried: bool = False
 ) -> None:
     from . import show
-    from .tui.app import Links, Tabs, run
+    from .tui.app import Links, Sessions, Tabs, run
     from .tui.model import Folds
 
     cfg = config.load()
@@ -474,6 +533,14 @@ def live_view(
         ref = messages.post(store, row["id"], text)
         return f"{ref} on {messages.where(row)} waits for an agent in its repository"
 
+    looked: list = [-STRIP_EVERY, []]
+
+    def strip() -> list[sessions.Strip]:
+        """The strip, looked at again every STRIP_EVERY seconds."""
+        if time.monotonic() - looked[0] >= STRIP_EVERY:
+            looked[:] = [time.monotonic(), session_strip(store)]
+        return looked[1]
+
     def catch_lines(tab: tabs.Tab) -> list[NowLine]:
         return lines_of(cfg, tabs.catch_groups(store, cfg, tab.identity, remote.buried))
 
@@ -502,7 +569,9 @@ def live_view(
         reply=lambda id, text: change(lambda: changes.reply(store, id, text, "user")),
         now=now,
         tabs=Tabs(
-            lambda: focused_tabs(tabs.tabs(store, cfg, remote.buried), focus),
+            lambda: with_agents(
+                focused_tabs(tabs.tabs(store, cfg, remote.buried), focus), strip()
+            ),
             catch_lines,
             lambda tab: tab_snapshot(store, cfg, tab, remote.buried),
             lambda name, ticket: tab_of(store, cfg, name, ticket),
@@ -524,4 +593,5 @@ def live_view(
         tick=remote.tick,
         bury=lambda name, ticket, down: bury_row(store, name, ticket, down),
         folds=Folds(paths.tui_state()),
+        sessions=Sessions(strip, goto),
     )

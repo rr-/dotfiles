@@ -36,6 +36,7 @@ class Tab:
     projects: tuple[str, ...] = ()  # the store's projects in it, top first
     count: int = 0  # items waiting on the user (4.4)
     review: int = 0  # of them, ready for the user's review
+    agent: str = ""  # its owner's session, as the strip labels it: 🔵 koko working 2m
 
 
 def catch_name(identity: str) -> str:
