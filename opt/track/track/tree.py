@@ -1,0 +1,412 @@
+"""NOW as a tree: projects, their tickets, the tickets' change requests.
+
+A remote ticket sits under its Linear project (with the project's target
+date), a local ticket under its track project. A ticket shows while its
+state is live (the user's, an agent's or someone else's), or while one
+of its open change requests' is; under it come every change request
+linked to it but closed ones and those the user has no part in. Change
+requests linked to no ticket gather under "No ticket". Groups holding
+the most pressing state come first, and so do tickets within a group and
+change requests under a ticket. Two bands lead: what is ready for the
+user's review, then what is merging; their items sit there, not in their
+groups, so every item shows once.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from . import messages
+from . import remote as rem
+from . import state as states
+from .config import Config
+from .store import Store
+
+NO_PROJECT = "No project"
+NO_TICKET = "No ticket"
+REVIEW_BAND = "👁 Ready for your review"
+MERGING_BAND = "🔀 Merging"
+STEPS = 32  # how far a walk up the tree goes before it gives up
+
+Up = int | str  # an item's parent: another item's id, or a heading's name
+
+
+def team(key: str) -> str:
+    """ENT of ENT-4391: a Linear ticket's team, read from its key."""
+    found = re.match(r"([A-Za-z][A-Za-z0-9]*)-\d+$", key or "")
+    return found.group(1).upper() if found else ""
+
+
+def heading(remote: dict, key: str) -> tuple[str, str]:
+    """A remote ticket's heading and its due date: its Linear project, else
+    its team, else No project."""
+    project = str(remote.get("project") or "")
+    if project:
+        return project, str(remote.get("target") or "")
+    found = team(key)
+    return (f"{found} · no project" if found else NO_PROJECT), ""
+
+
+class Parents:
+    """parent_of for every item, worked out once per look; computed on read
+    like state. The first rule that names a parent present in the DB wins:
+
+    1. placed by hand (track_move under=), until moved again or cleared;
+    2. a local ticket: its parent in the plan, else its project;
+    3. a remote ticket: its synced remote parent, else its Linear
+       project's heading, else its team's;
+    4. a change request: its linked ticket, one made by hand first, then
+       a local one, then the deepest, then the lowest id so it never flips;
+    5. no ticket: the project whose match claims it, else No ticket.
+
+    A missing parent is skipped: the item climbs to the next one that
+    exists. Walks give up after STEPS, so a cycle never hangs a look.
+    """
+
+    def __init__(
+        self, store: Store, cfg: Config, links: rem.Graph | None = None
+    ) -> None:
+        self.cfg = cfg
+        self.links = links or rem.graph(store)
+        every = store.db.execute("SELECT * FROM items").fetchall()
+        self.rows = {r["id"]: r for r in every if r["deleted"] is None}
+        self.up_column = {r["id"]: r["parent"] for r in every}
+        self.keys = {
+            (r["source"], r["ext_key"]): r["id"]
+            for r in self.rows.values()
+            if r["ext_key"] and r["kind"] in ("ticket", "mr")
+        }
+        self.projects = {
+            r["project"]: r["id"] for r in self.rows.values() if r["kind"] == "project"
+        }
+        self.placed: dict[int, int | None] = {}
+        for event in store.db.execute(
+            "SELECT item, payload FROM events WHERE kind = 'place' ORDER BY id"
+        ):
+            self.placed[event["item"]] = json.loads(event["payload"]).get("under")
+        self.found: dict[int, Up] = {}
+
+    def of(self, item: int) -> Up:
+        if item not in self.found:
+            self.found[item] = self.work_out(item)
+        return self.found[item]
+
+    def work_out(self, item: int) -> Up:
+        row = self.rows[item]
+        placed = self.placed.get(item)
+        if placed is not None and placed in self.rows and placed != item:
+            return placed
+        if row["kind"] == "project":
+            return self.existing(row["parent"]) or ""
+        if row["source"] == "local":
+            return self.existing(row["parent"]) or self.projects.get(row["project"], "")
+        remote = rem.remote_of(row)
+        if row["kind"] == "ticket":
+            key = str(remote.get("parent") or "")
+            found = self.keys.get((row["source"], key))
+            if found is not None and found != item:
+                return found
+            return heading(remote, row["ext_key"])[0]
+        tickets = [
+            o
+            for o in self.links.of(item)
+            if o in self.rows and self.rows[o]["kind"] == "ticket"
+        ]
+        if tickets:
+            return self.choose(item, tickets)
+        from . import tabs
+
+        claimed = tabs.matched(self.cfg, row)
+        return self.projects.get(claimed or "", NO_TICKET)
+
+    def existing(self, at: int | None) -> int | None:
+        """at, or the nearest ancestor of it the DB still has."""
+        for _ in range(STEPS):
+            if at is None or at in self.rows:
+                return at
+            at = self.up_column.get(at)
+        return None
+
+    def choose(self, item: int, tickets: list[int]) -> int:
+        """A change request's ticket among those linked to it."""
+        for rule in (
+            lambda t: self.links.by_hand(item, t),
+            lambda t: self.rows[t]["source"] == "local",
+        ):
+            picked = [t for t in tickets if rule(t)]
+            if picked:
+                return min(picked)
+        deepest = [
+            t
+            for t in tickets
+            if not any(t in self.ancestors(u) for u in tickets if u != t)
+        ]
+        return min(deepest or tickets)
+
+    def ancestors(self, item: int) -> list[Up]:
+        """The walk up from an item: its parent first, a heading last; it
+        stops early at a cycle or after STEPS."""
+        out: list[Up] = []
+        at: Up = item
+        for _ in range(STEPS):
+            if not isinstance(at, int) or at not in self.rows:
+                break
+            at = self.of(at)
+            if at == "" or at in out or at == item:
+                break
+            out.append(at)
+        return out
+
+    def depth(self, item: int) -> int:
+        return sum(isinstance(a, int) for a in self.ancestors(item))
+
+
+@dataclass(frozen=True)
+class Node:
+    """One row: a ticket or a change request, depth levels below its
+    group's heading."""
+
+    identity: str
+    project: str  # the track project; @connector for a remote item
+    ticket: str  # its key: a slug, a remote key, "" for the project itself
+    label: str  # how the row names it: ENT-4391, repo!12, a slug
+    title: str
+    state: states.State
+    cell: str = ""  # the State cell
+    approvals: str = ""  # the Appr cell, change requests only
+    depth: int = 0
+    url: str = ""
+    buried: bool = False
+    up: str = ""  # its parent row's key in a tab's tree; "" under the heading
+    kind: str = "ticket"  # ticket or mr: a change request draws apart
+
+
+@dataclass
+class Group:
+    name: str
+    due: str = ""  # the project's target date, ISO
+    nodes: list[Node] = field(default_factory=list)
+
+    def rank(self) -> tuple[int, int, str]:
+        return min((n.state.rank() for n in self.nodes), default=(9, 9, ""))
+
+    def heading(self, today: datetime.date | None = None) -> str:
+        return self.name + (f" — {due_label(self.due, today)}" if self.due else "")
+
+    def overdue(self, today: datetime.date | None = None) -> bool:
+        days = days_left(self.due, today)
+        return days is not None and days < 0
+
+
+def days_left(due: str, today: datetime.date | None = None) -> int | None:
+    try:
+        then = datetime.date.fromisoformat(due[:10])
+    except ValueError:
+        return None
+    return (then - (today or datetime.date.today())).days
+
+
+def due_label(due: str, today: datetime.date | None = None) -> str:
+    days = days_left(due, today)
+    if days is None:
+        return f"due {due}"
+    if days < 0:
+        return f"due {due[:10]} ({-days}d OVERDUE)"
+    return f"due {due[:10]} ({days}d)"
+
+
+PIPELINE = {
+    "success": "✓",
+    "failed": "✗ failed",
+    "running": "● running",
+    "pending": "○ pending",
+    "created": "○ pending",
+    "preparing": "○ pending",
+    "waiting_for_resource": "○ pending",
+    "scheduled": "○ pending",
+    "manual": "▶ manual",
+    "canceled": "⊘ canceled",
+    "skipped": "– skipped",
+}
+
+
+def mr_cells(remote: dict[str, Any], state: str) -> tuple[str, str]:
+    """A change request's State and Appr cells: draft ✗ failed, 1/2."""
+    if state in ("merged", "closed"):
+        cell = state
+    else:
+        pipeline = str(remote.get("pipeline") or "")
+        cell = PIPELINE.get(pipeline, pipeline)
+        if state == "draft":
+            cell = f"draft {cell.split(' ')[0]}".strip()
+    given, required = [*(remote.get("approvals") or []), None, None][:2]
+    approvals = f"{given or 0}/{required or '—'}" if given is not None else "—"
+    return cell, approvals
+
+
+def mr_node(row: sqlite3.Row, found: states.State, buried: bool) -> Node:
+    remote = rem.remote_of(row)
+    cell, approvals = mr_cells(remote, row["state"])
+    return Node(
+        row["identity"],
+        row["project"],
+        row["ext_key"],
+        rem.label(row),
+        row["title"],
+        found,
+        cell,
+        approvals,
+        1,
+        str(remote.get("url") or ""),
+        buried,
+        kind="mr",
+    )
+
+
+def by_rank(nodes: list[Node]) -> list[Node]:
+    return sorted(nodes, key=lambda n: n.state.rank())
+
+
+def groups(
+    store: Store, cfg: Config, identity: str | None = None, buried: bool = False
+) -> list[Group]:
+    """NOW's groups, most pressing first; buried items only on asking."""
+    links = rem.graph(store)
+    parents = Parents(store, cfg, links)
+    waits = messages.waiting(store)
+    balls = states.remote_states(store, cfg, identity, links)
+    by_id = {row["id"]: (row, found) for row, found, _, _ in balls}
+    hidden = {
+        row["id"] for row, _, _, _ in balls if rem.burial(store, row["id"]) is not None
+    }
+    out: dict[str, Group] = {}
+
+    def group(name: str, due: str = "") -> Group:
+        found = out.setdefault(name, Group(name))
+        found.due = found.due or due
+        return found
+
+    def changes(item: int) -> list[Node]:
+        """The change requests linked to an item, closed ones left out."""
+        found = []
+        for other in links.of(item):
+            if other not in by_id or (other in hidden and not buried):
+                continue
+            if parents.of(other) != item:
+                continue  # it sits under another of its tickets (5.4)
+            row, mr_ball = by_id[other]
+            # Closed ones and those the user has no part in stay out.
+            if (
+                row["kind"] == "mr"
+                and row["state"] != "closed"
+                and mr_ball.word != "none"
+            ):
+                found.append(mr_node(row, mr_ball, other in hidden))
+        return by_rank(found)
+
+    def live(nodes: list[Node]) -> bool:
+        return any(n.state.live for n in nodes)
+
+    placed: set[str] = set()
+    for name in store.projects(identity):
+        who = store.identity(name)
+        project_ball, leaves = states.project_states(store, name, links, waits)
+        if project_ball.own:
+            group(name).nodes.append(
+                Node(who, name, "", "plan", project_ball.why, project_ball)
+            )
+        tickets = []
+        for leaf in leaves:
+            if not leaf.leaf:
+                continue
+            under = changes(leaf.item) if leaf.item else []
+            if not leaf.state.live and not live(under):
+                continue
+            node = Node(
+                who, name, leaf.slug, leaf.slug, leaf.title, leaf.state, leaf.claim
+            )
+            tickets.append((node, under))
+        for node, under in sorted(tickets, key=lambda t: t[0].state.rank()):
+            group(name).nodes += [node, *under]
+            placed |= {n.ticket for n in under}
+
+    for row, found, _, _ in balls:
+        if row["kind"] != "ticket":
+            continue
+        if row["id"] in hidden and not buried:
+            continue
+        under = [n for n in changes(row["id"]) if n.ticket not in placed]
+        if not found.live and not live(under):
+            continue
+        remote = rem.remote_of(row)
+        node = Node(
+            row["identity"],
+            row["project"],
+            row["ext_key"],
+            rem.label(row),
+            row["title"],
+            found,
+            row["state"],
+            depth=0,
+            url=str(remote.get("url") or ""),
+            buried=row["id"] in hidden,
+        )
+        name = remote.get("project") or NO_PROJECT
+        group(name, str(remote.get("target") or "")).nodes.append(node)
+        group(name).nodes += under
+        placed |= {n.ticket for n in under}
+
+    # Reorder each group's tickets by rank, keeping their change requests.
+    for found in out.values():
+        blocks: list[list[Node]] = []
+        for node in found.nodes:
+            if node.depth == 0 or not blocks:
+                blocks.append([node])
+            else:
+                blocks[-1].append(node)
+        blocks.sort(key=lambda b: b[0].state.rank())
+        found.nodes = [n for b in blocks for n in b]
+
+    loose = [
+        mr_node(row, found, row["id"] in hidden)
+        for row, found, _, _ in balls
+        if row["kind"] == "mr"
+        and row["ext_key"] not in placed
+        and found.live
+        and (buried or row["id"] not in hidden)
+    ]
+    if loose:
+        out[NO_TICKET] = Group(NO_TICKET, nodes=by_rank(loose))
+    found = sorted(
+        (g for g in out.values() if g.nodes),
+        key=lambda g: (g.rank(), g.name in (NO_PROJECT, NO_TICKET), g.name),
+    )
+    return bands(found)
+
+
+def bands(found: list[Group]) -> list[Group]:
+    """Reviews ready for the user, then merges in flight, lifted out of their
+    groups into two bands ahead of them."""
+    review, merging = Group(REVIEW_BAND), Group(MERGING_BAND)
+    for group in found:
+        kept = []
+        for node in group.nodes:
+            band = (
+                review if node.state.review else merging if node.state.merging else None
+            )
+            if band is None:
+                kept.append(node)
+                continue
+            local = not node.project.startswith("@") and node.ticket
+            label = f"{node.project}/{node.label}" if local else node.label
+            band.nodes.append(replace(node, depth=0, label=label))
+        group.nodes = kept
+    lifted = [b for b in (review, merging) if b.nodes]
+    for band in lifted:
+        band.nodes = by_rank(band.nodes)
+    return lifted + [g for g in found if g.nodes]

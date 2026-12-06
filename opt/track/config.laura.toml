@@ -1,0 +1,79 @@
+# track identities and connectors, as the user runs them: install as
+# ~/.config/track/config.toml. config.example.toml documents every key.
+#
+# Tokens are never written here: each token_cmd prints one when a sync
+# needs it, and track keeps it in memory only. GitLab and Linear read
+# dashgpt's scripts/.env when it exists, else ~/.config/zsh/nh.sh, where
+# GITLAB_TOKEN and LINEAR_API_KEY live today.
+
+[identity.private]
+short = "priv"
+dirs = ["~/work/priv", "~/work/ext", "~/dotfiles", "~/srv", "~/oc"]
+states = ["todo", "hold", "agent", "user", "other", "done", "none"]
+glyphs = { review = "💋" }
+weekend_pings = true
+
+[identity.nordhealth]
+short = "nh"
+dirs = ["~/work/nordhealth"]
+states = ["todo", "hold", "agent", "user", "other", "qa", "done"]
+glyphs = { review = "👁" }
+weekend_pings = false
+rules = "nordhealth"
+
+[identity.wpp]
+short = "wpp"
+dirs = ["~/work/wpp"]
+states = ["todo", "hold", "agent", "user", "other", "qa", "done"]
+glyphs = { review = "👁" }
+weekend_pings = false
+
+[connector.nh-gitlab]
+identity = "nordhealth"
+kind = "gitlab"
+host = "gitlab.com"
+access = "comment"
+user_id = 27056451
+token_cmd = '''sh -c 'f="$HOME/work/nordhealth/dashgpt/scripts/.env"; [ -r "$f" ] || f="$HOME/.config/zsh/nh.sh"; . "$f" && printf %s "$GITLAB_TOKEN"' '''
+discover = ["authored", "assigned", "review_requested"]
+routing = true  # code-owner rules and changed paths, for reviewer routing
+
+[connector.nh-linear]
+identity = "nordhealth"
+kind = "linear"
+access = "comment"
+token_cmd = '''sh -c 'f="$HOME/work/nordhealth/dashgpt/scripts/.env"; [ -r "$f" ] || f="$HOME/.config/zsh/nh.sh"; . "$f" && printf %s "$LINEAR_API_KEY"' '''
+discover = ["assigned", "authored", "label:DRI: Laura"]
+keys = '[A-Z][A-Z0-9]{1,9}-\d+'
+
+[connector.nh-github]
+identity = "nordhealth"
+kind = "github"
+access = "read"
+token_cmd = "gh auth token --user laura-kurczewska_nordh"
+org = "nordhealth-veterinary"
+discover = ["authored", "assigned", "review_requested"]
+
+[connector.priv-github]
+identity = "private"
+kind = "github"
+access = "write"
+token_cmd = "gh auth token --user rr-"
+discover = ["authored", "assigned", "review_requested"]
+
+[connector.wpp-github]
+identity = "wpp"
+kind = "github"
+access = "read"
+token_cmd = "gh auth token --user laura-kurczewska-wppes"
+discover = ["authored", "assigned", "review_requested"]
+
+# Deferred: Jira for wpp waits on how track may reach it (DESIGN §8 Q1).
+# [connector.wpp-jira]
+# identity = "wpp"
+# kind = "jira"
+# host = "example.atlassian.net"
+# access = "read"
+# token_cmd = "..."
+# discover = ["assignee = currentUser()"]
+# keys = '[A-Z]+-\d+'

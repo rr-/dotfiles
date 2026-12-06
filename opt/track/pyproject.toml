@@ -1,0 +1,27 @@
+[project]
+name = "track"
+version = "0.1.0"
+description = "One board for all of your work: plans, decisions and handoffs in one sqlite file, a live view and an MCP server"
+requires-python = ">=3.12"
+dependencies = ["rich>=14,<16"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.30,<2"]
+
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["track", "track.tui", "track.adapters", "track.rules"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["track", "support"]

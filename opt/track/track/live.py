@@ -1,0 +1,523 @@
+"""The live view wired to the store: each key's change in one transaction."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import os
+import sqlite3
+import subprocess
+import time
+from collections.abc import Callable
+
+from . import changes, config, links, messages, paths, reviews, tabs, tree
+from . import remote as rem
+from . import state as states
+from .model import TrackError
+from .store import Store
+from .tui.model import NowLine, Snapshot, Ticket
+
+TICK = 60.0  # seconds between checks whether a background sync is due
+
+
+def age(since: str) -> str:
+    """How long ago, shortly: 12m, 3h, 2d."""
+    if not since:
+        return ""
+    try:
+        then = datetime.datetime.fromisoformat(since)
+    except ValueError:
+        return ""
+    seconds = (datetime.datetime.now() - then).total_seconds()
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{int(seconds // size)}{unit}"
+    return "now"
+
+
+def now_lines(
+    store: Store, cfg: config.Config, identity: str | None, buried: bool = False
+) -> list[NowLine]:
+    """NOW's lines in tree order: each group's tickets, each ticket's
+    change requests after it."""
+    return lines_of(cfg, tree.groups(store, cfg, identity, buried))
+
+
+def lines_of(cfg: config.Config, groups: list[tree.Group]) -> list[NowLine]:
+    """Groups as lines; a ticket with nothing live in or under it is
+    settled. Groups with nothing live at all go last and are never overdue.
+    Finished rows all show: the user buries them by hand."""
+    lines = []
+    active = [g for g in groups if any(n.state.live for n in g.nodes)]
+    finished = [g for g in groups if g not in active]
+    for group in active + finished:
+        done = group in finished
+        heading = group.heading()
+        settled = False
+        for at, node in enumerate(group.nodes):
+            if node.depth == 0 or group.name == tree.NO_TICKET:
+                block = [node]
+                for after in group.nodes[at + 1 :]:
+                    if after.depth == 0 or group.name == tree.NO_TICKET:
+                        break
+                    block.append(after)
+                settled = done or not any(n.state.live for n in block)
+            who = cfg.identity(node.identity)
+            why = node.state.why
+            text = (
+                node.title
+                if not why or why == "in progress"
+                else f"{why} — {node.title}"
+            )
+            lines.append(
+                NowLine(
+                    node.state.glyph(who),
+                    who.short,
+                    node.project,
+                    node.ticket,
+                    text,
+                    age(node.state.since),
+                    node.state.counted,
+                    node.label,
+                    node.url,
+                    node.buried,
+                    group=heading,
+                    overdue=not done and group.overdue(),
+                    label=node.label,
+                    title=node.title,
+                    state=node.cell,
+                    approvals=node.approvals,
+                    depth=node.depth,
+                    why=why,
+                    review=node.state.review,
+                    merging=node.state.merging,
+                    own=node.state.own,
+                    settled=settled,
+                    kind=node.kind,
+                )
+            )
+    return lines
+
+
+def sync_line(store: Store, cfg: config.Config, identity: str | None) -> str:
+    """synced 2m ago · nh-linear: token expired ⚠, for the header."""
+    from . import sync
+
+    if not sync.chosen(cfg, identity):
+        return ""
+    found = sync.status(store, cfg, identity)
+    last = age(found["last_ok"])
+    words = ("syncing… " if found["running"] else "") + (
+        f"synced {last} ago" if last else "never synced"
+    )
+    for name, error in found["errors"].items():
+        words += f" · {name}: {error[:60]} ⚠"
+    return words
+
+
+class Remote:
+    """What the live view does with remote lines: bury, show buried."""
+
+    def __init__(self, store: Store, cfg: config.Config) -> None:
+        self.store, self.cfg = store, cfg
+        self.buried = False
+        self.ticked = 0.0
+
+    def act(self, key: str, line: NowLine) -> str:
+        if key == "B":
+            self.buried = not self.buried
+            return "buried items shown" if self.buried else "buried items hidden"
+        if rem.burial(self.store, rem.need(self.store, line.ticket)["id"]):
+            return rem.unbury(self.store, line.ticket)
+        return rem.bury(self.store, line.ticket)
+
+    def tick(self) -> None:
+        """Starts a background sync now and then; never waits on it."""
+        from . import sync
+
+        if self.ticked and time.monotonic() - self.ticked < TICK:
+            return
+        # The first tick is the view starting: a recent sync is enough.
+        age = sync.MIN_AGE if self.ticked else sync.STARTUP_AGE
+        self.ticked = time.monotonic()
+        try:
+            sync.kick(self.store, self.cfg, force=False, age=age)
+        except OSError:
+            pass
+
+
+def browse(url: str) -> None:
+    """Opens a URL in the browser, without waiting or a word on the terminal."""
+    subprocess.Popen(
+        ["xdg-open", url],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def item_links(
+    store: Store, cfg: config.Config, name: str, ticket: str
+) -> list[links.Link]:
+    """A live-view row's links, live children the most pressing first."""
+    row = messages.item_for(store, name, ticket)
+    found: dict[int, states.State] = {}
+
+    def rank(r: sqlite3.Row) -> tuple:
+        if not found:  # only when two children are live
+            found.update(
+                (f["id"], s) for f, s, _, _ in states.remote_states(store, cfg)
+            )
+        return found[r["id"]].rank() if r["id"] in found else (9, 0, "")
+
+    return links.of(store, row["id"], rank=rank)
+
+
+def project_snapshot(
+    store: Store, cfg: config.Config, name: str, buried: bool = False
+) -> Snapshot:
+    """One project's plan as the View shows it; a finished ticket buried,
+    or under a buried one, only on asking (5.4)."""
+    from .tui.model import snapshot
+
+    found = snapshot(
+        store.load(name),
+        store.noted(name),
+        store.statuses(name),
+        store.decisions(name),
+        store.identity(name),
+        {t.slug: t.state for t in states.project_states(store, name)[1]},
+        cfg.identity(store.identity(name)),
+    )
+    graves = rem.buried(store)
+    ids = {r["slug"]: r["id"] for r in store.ticket_rows(name) if r["id"] in graves}
+    if not ids:
+        return found
+    lookup = {t.id: t for t in found.tickets}
+    kept = []
+    for t in found.tickets:
+        under = t.id in ids
+        at = t.parent
+        while at and not under:
+            under = at in ids
+            at = lookup[at].parent if at in lookup else ""
+        if under and t.state in ("done", "none"):
+            if not buried:
+                continue
+            t = dataclasses.replace(t, buried=True)
+        kept.append(t)
+    return dataclasses.replace(found, tickets=kept)
+
+
+def tab_snapshot(
+    store: Store, cfg: config.Config, tab: tabs.Tab, buried: bool = False
+) -> Snapshot:
+    """A project tab: its project's plan, then each project nested in it
+    as a row holding that plan, then the remote items routed into it
+    under their headings. Rows from beyond the tab's own project carry
+    their home and key."""
+    if tab.projects and tab.projects[0] == tab.name:
+        base = project_snapshot(store, cfg, tab.name, buried)
+    else:
+        base = Snapshot(tab.name, [], 0, 0, identity=tab.identity)
+    tickets = list(base.tickets)
+    done, total = base.done, base.total
+    decisions = list(base.decisions)
+    for name in (n for n in tab.projects if n != tab.name):
+        inner = project_snapshot(store, cfg, name, buried)
+        owner = store.owner(name)
+        tickets.append(
+            Ticket(
+                f"{name}/",
+                "",
+                0,
+                "",
+                f"{name}" + (f" ({owner})" if owner else ""),
+                "",
+                False,
+                False,
+                inner.done,
+                inner.total,
+                home=name,
+            )
+        )
+        for t in inner.tickets:
+            tickets.append(
+                dataclasses.replace(
+                    t,
+                    id=f"{name}/{t.id}",
+                    parent=f"{name}/{t.parent}" if t.parent else f"{name}/",
+                    depth=t.depth + 1,
+                    home=name,
+                    key=t.id,
+                )
+            )
+        done, total = done + inner.done, total + inner.total
+        decisions += inner.decisions
+    for group in tabs.project_matches(store, cfg, tab.projects or (tab.name,), buried):
+        head = f"@{group.name}"
+        if not group.nodes:
+            continue
+        if group.name != tabs.LOCAL:
+            whole = states.rollup(n.state for n in group.nodes)
+            who = cfg.identity(group.nodes[0].identity)
+            tickets.append(
+                Ticket(
+                    head,
+                    "",
+                    0,
+                    whole.word,
+                    group.heading(),
+                    "",
+                    False,
+                    False,
+                    0,
+                    0,
+                    whose=whole,
+                    glyph=whole.glyph(who),
+                )
+            )
+        for node in group.nodes:
+            if node.depth:
+                parent = f"@{node.up}"
+            elif group.name != tabs.LOCAL:
+                parent = head
+            else:
+                home, _, slug = node.up.partition("/")
+                parent = slug if home == tab.name else node.up
+            who = cfg.identity(node.identity)
+            tickets.append(
+                Ticket(
+                    f"@{node.ticket}",
+                    parent,
+                    0,
+                    node.state.word,
+                    node.title,
+                    "",
+                    True,
+                    False,
+                    1.0 if not node.state.live else 0.0,
+                    1.0,
+                    status=node.cell,
+                    whose=node.state,
+                    glyph=node.state.glyph(who),
+                    home=node.project,
+                    key=node.ticket,
+                    buried=node.buried,
+                    kind=node.kind,
+                )
+            )
+    parents = {t.parent for t in tickets}
+    groups = {t.parent for t in tickets if t.kind != "mr"}
+    tickets = [
+        dataclasses.replace(t, leaf=False, only_mrs=t.id not in groups)
+        if t.leaf and t.id in parents
+        else t
+        for t in tickets
+    ]
+    return dataclasses.replace(
+        base,
+        tickets=tree_order(tickets),
+        done=done,
+        total=total,
+        decisions=tuple(decisions),
+    )
+
+
+def tree_order(tickets: list[Ticket]) -> list[Ticket]:
+    """Tickets depth first, each after its parent and its parent's earlier
+    children, their depths worked out again; a ticket whose parent is not
+    among them is a root."""
+    ids = {t.id for t in tickets}
+    children: dict[str, list[Ticket]] = {}
+    for t in tickets:
+        children.setdefault(t.parent if t.parent in ids else "", []).append(t)
+    out: list[Ticket] = []
+    stack = [(t, 0) for t in reversed(children.get("", []))]
+    seen: set[str] = set()
+    while stack:
+        t, depth = stack.pop()
+        if t.id in seen:
+            continue
+        seen.add(t.id)
+        out.append(dataclasses.replace(t, depth=depth))
+        stack.extend((c, depth + 1) for c in reversed(children.get(t.id, [])))
+    return out
+
+
+def tab_of(store: Store, cfg: config.Config, project: str, ticket: str) -> str:
+    """The tab an item lives in."""
+    if not project.startswith("@"):
+        return tabs.top_of(store, cfg, project)
+    found = rem.find(store, ticket, project)
+    if found is None:
+        return ""
+    return tabs.Router(store, cfg).tab(found)
+
+
+def focused_tabs(found: list[tabs.Tab], focus: str | None) -> list[tabs.Tab]:
+    """Focus mode (track PROJECT): NOW and the project's tab, NOW counting
+    only what is in it; every tab without a focus."""
+    if focus is None:
+        return found
+    kept = [t for t in found if t.kind == "project" and t.name == focus]
+    now = dataclasses.replace(
+        found[0],
+        count=sum(t.count for t in kept),
+        review=sum(t.review for t in kept),
+    )
+    return [now, *kept]
+
+
+def focused_lines(
+    store: Store, cfg: config.Config, lines: list[NowLine], focus: str | None
+) -> list[NowLine]:
+    """NOW's lines in focus mode: only those of items in the focused tab."""
+    if focus is None:
+        return lines
+    router = tabs.Router(store, cfg)
+    kept = []
+    for line in lines:
+        if not line.ticket and not line.project:
+            continue
+        if not line.remote:
+            home = router.top.get(line.project, line.project)
+        else:
+            row = rem.find(store, line.ticket)
+            home = router.tab(row) if row is not None else ""
+        if home == focus:
+            kept.append(line)
+    return kept
+
+
+def bury_row(store: Store, name: str, ticket: str, down: bool) -> str:
+    """b and U on a row: a remote item by its key, a local one as
+    project/ticket."""
+    key = ticket if name.startswith("@") else f"{name}/{ticket}"
+    return rem.bury(store, key) if down else rem.unbury(store, key)
+
+
+def live_view(
+    store: Store, project: str | None, refresh: float, buried: bool = False
+) -> None:
+    from . import show
+    from .tui.app import Links, Tabs, run
+    from .tui.model import Folds
+
+    cfg = config.load()
+    if project is not None:
+        store.load(project)
+    remote = Remote(store, cfg)
+    remote.buried = buried
+    filtered: list[str | None] = [None]
+
+    # track PROJECT focuses the view on that project's tab.
+    focus = tabs.top_of(store, cfg, project) if project is not None else None
+
+    def now(identity: str | None) -> list[NowLine]:
+        filtered[0] = identity
+        return focused_lines(
+            store, cfg, now_lines(store, cfg, identity, remote.buried), focus
+        )
+
+    def change(action: Callable[[], object]) -> None:
+        with store.atomic():
+            action()
+
+    def said_on(name: str, ticket: str) -> str:
+        try:
+            return messages.panel(store, store.item_id(name, ticket))
+        except TrackError:
+            return ""
+
+    def notes(name: str, ticket: str) -> str:
+        if name.startswith("@"):
+            found = rem.find(store, ticket, name)
+            if found is None:
+                return "Not synced yet."
+            return show.detail(store, cfg, found, head=False)
+        if not ticket:
+            # The plan, then what agents and the user noted on the project.
+            own = store.notes(name, "")
+            asked = [
+                f"- {d.line()}"
+                for d in store.decisions(name)
+                if d.status == "open" and not d.ticket
+            ]
+            head = "## Decisions\n\n" + "\n".join(asked) + "\n\n" if asked else ""
+            said = said_on(name, "")
+            head += f"{said}\n\n" if said else ""
+            return head + store.plan_text(name) + (f"\n\n---\n\n{own}" if own else "")
+        said = said_on(name, ticket)
+        own = store.notes(name, ticket) or "No notes yet."
+        return f"{said}\n\n{own}" if said else own
+
+    def facts(name: str, ticket: str) -> list[tuple[str, str]]:
+        if not name.startswith("@"):
+            if not ticket:
+                return []
+            row = store.item(store.item_id(name, ticket))
+            return show.local_facts(store, row) if row is not None else []
+        found = rem.find(store, ticket, name)
+        return show.facts(store, cfg, found) if found else []
+
+    def message(name: str, ticket: str) -> str:
+        """Lands a message, written in the editor, on the item for an agent."""
+        row = messages.item_for(store, name, ticket)
+        text = messages.compose(store, row["id"], os.environ.get("EDITOR", "vi"))
+        if text is None:
+            return "No message sent."
+        ref = messages.post(store, row["id"], text)
+        return f"{ref} on {messages.where(row)} waits for an agent in its repository"
+
+    def catch_lines(tab: tabs.Tab) -> list[NowLine]:
+        return lines_of(cfg, tabs.catch_groups(store, cfg, tab.identity, remote.buried))
+
+    def hand(name: str, agent: str) -> str:
+        with store.atomic():
+            return changes.set_owner(store, name, agent)
+
+    run(
+        project,
+        refresh,
+        store.projects,
+        lambda name: project_snapshot(store, cfg, name),
+        notes,
+        # The editor runs outside any transaction; its result lands in one.
+        edit=lambda name, ticket: changes.edit(store, store.load(name), ticket),
+        move=lambda name, ticket, where, other: change(
+            lambda: changes.move(store, store.load(name), ticket, where, other)
+        ),
+        delete=lambda name, ticket: change(
+            lambda: changes.delete(store, store.load(name), [ticket])
+        ),
+        status=lambda name, ticket, status, reason: change(
+            lambda: changes.set_status(store, store.load(name), ticket, status, reason)
+        ),
+        delete_project=lambda name: change(lambda: changes.delete_project(store, name)),
+        reply=lambda id, text: change(lambda: changes.reply(store, id, text, "user")),
+        now=now,
+        tabs=Tabs(
+            lambda: focused_tabs(tabs.tabs(store, cfg, remote.buried), focus),
+            catch_lines,
+            lambda tab: tab_snapshot(store, cfg, tab, remote.buried),
+            lambda name, ticket: tab_of(store, cfg, name, ticket),
+            hand,
+        ),
+        review=lambda name, ticket: reviews.launch(
+            store, reviews.target_for(store, name, ticket)
+        ),
+        act=remote.act,
+        links=Links(
+            lambda name, ticket: item_links(store, cfg, name, ticket),
+            links.main,
+            browse,
+        ),
+        message=message,
+        facts=facts,
+        bell=cfg.bell,
+        status_line=lambda: sync_line(store, cfg, filtered[0]),
+        tick=remote.tick,
+        bury=lambda name, ticket, down: bury_row(store, name, ticket, down),
+        folds=Folds(paths.tui_state()),
+    )

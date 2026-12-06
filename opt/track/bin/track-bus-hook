@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""PostToolUse hook for Claude Code and Codex: an agent's forge-writing
+tool call starts a detached `track react`; see track/bus.py. Standard
+library only, so it starts fast; it never fails the tool call."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from track.bus import main  # noqa: E402
+
+main()
