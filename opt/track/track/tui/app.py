@@ -661,11 +661,19 @@ class App:
             self.show_tab(self.tab_at + (1 if key == "tab" else -1))
         elif (
             self.tabs is not None
-            and not typing
-            and key.isdigit()
-            and 1 <= int(key) <= min(9, len(self.tab_list))
+            and prefix.pending == "g"
+            and key in ("t", "T")
+            and not (view is not None and view.searching)
         ):
-            self.show_tab(int(key) - 1)
+            # gt gT as in vim: next / previous tab, {N}gt the Nth. Digits
+            # stay counts (5j), never a tab.
+            count = int(prefix.count) if prefix.count else None
+            prefix.count = prefix.pending = ""
+            if key == "t" and count:
+                if 1 <= count <= len(self.tab_list):
+                    self.show_tab(count - 1)
+            else:
+                self.show_tab(self.tab_at + (count or 1) * (1 if key == "t" else -1))
         elif key == "W" and not typing and self.tabs is not None:
             tab = self.tab()
             if tab is not None and tab.kind == "project" and self.tabs.owner:
@@ -1058,7 +1066,10 @@ class App:
 
 
 def settled(snapshot: Snapshot) -> set[str]:
-    """The fold defaults: a group with nothing live below starts folded."""
+    """The fold defaults: a group drawn dim, or with nothing live below,
+    starts folded."""
+    from .render import dim
+
     tickets = snapshot.tickets
     live: set[str] = set()
     lookup = {t.id: t for t in tickets}
@@ -1068,4 +1079,4 @@ def settled(snapshot: Snapshot) -> set[str]:
             while at and at not in live:
                 live.add(at)
                 at = lookup[at].parent if at in lookup else ""
-    return {t.id for t in tickets if not t.leaf and t.id not in live}
+    return {t.id for t in tickets if not t.leaf and (t.id not in live or dim(t))}

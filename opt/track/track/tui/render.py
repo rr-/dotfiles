@@ -142,17 +142,22 @@ class TaskTable:
         return table
 
 
+def dim(ticket: Ticket) -> bool:
+    """Drawn dim: a change request (the forge's, not a plan's), a buried
+    row, or a group with nothing left to do. A dim group starts folded."""
+    finished = ticket.state in FINISHED or (
+        ticket.whose is not None and ticket.whose.word in FINISHED
+    )
+    return ticket.kind == "mr" or ticket.buried or (not ticket.leaf and finished)
+
+
 def row(ticket: Ticket, collapsed: set[str]) -> tuple[Text, ...]:
     indent = "  " * min(ticket.depth, 12)
     if ticket.depth > 12:
         indent += f"…{ticket.depth} "
     marker = " " if ticket.leaf else "▸" if ticket.id in collapsed else "▾"
     style = "track.group" if not ticket.leaf and not ticket.only_mrs else ""
-    finished = ticket.state in FINISHED or (
-        ticket.whose is not None and ticket.whose.word in FINISHED
-    )
-    if ticket.kind == "mr" or ticket.buried or (not ticket.leaf and finished):
-        # the forge's, not a plan's; buried; or a group with nothing to do
+    if dim(ticket):
         style = "track.dim"
     return (
         Text(
@@ -404,7 +409,7 @@ def screen(
 
 def tab_bar(tabs: list[Tab], current: int) -> Text:
     """NOW 🔴3 👁2 │ oth-refactors kuu 👁2 │ th04 koko │ misc │ nordhealth 🔴3,
-    the current tab picked out; a digit switches to the Nth."""
+    the current tab picked out; {N}gt switches to the Nth."""
     bar = Text()
     for index, tab in enumerate(tabs):
         if index:

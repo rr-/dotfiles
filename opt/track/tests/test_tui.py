@@ -1056,3 +1056,37 @@ def test_a_finished_group_dims_its_title_too() -> None:
     drawn = row(done, set())
     assert drawn[1].style == "track.dim"
     assert {s.style for s in drawn[2].spans} == {"track.dim"}
+
+
+def test_a_dim_group_starts_folded_even_with_something_live_below() -> None:
+    # The user: "collapse dim stuff by default".
+    from track.state import State, Word
+    from track.tui.app import settled
+    from track.tui.model import Snapshot
+
+    done = dataclasses.replace(
+        ticket("g", leaf=False, state="done"), whose=State(Word.DONE, own=False)
+    )
+    working = ticket("w", leaf=False, state="wip")
+    below = [
+        dataclasses.replace(ticket(f"{p}x", p, 1), whose=State(Word.AGENT, "work"))
+        for p in ("g", "w")
+    ]
+    folds = settled(Snapshot("demo", [done, below[0], working, below[1]], 0, 0))
+    assert folds == {"g"}
+
+
+def test_a_dim_group_saved_open_still_starts_folded(tmp_path) -> None:
+    from track.state import State, Word
+    from track.tui.model import Folds, Snapshot, View
+
+    done = dataclasses.replace(
+        ticket("g", leaf=False, state="done"), whose=State(Word.DONE, own=False)
+    )
+    found = Snapshot("demo", [done, ticket("gx", "g", 1)], 0, 0)
+    view = View(found)
+    folds = Folds(tmp_path / "tui.json")
+    folds.keep("demo", view)  # saved with g open
+    again = View(found)
+    Folds(tmp_path / "tui.json").restore("demo", again)
+    assert again.collapsed == {"g"}

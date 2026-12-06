@@ -412,10 +412,17 @@ class Folds:
         saved = self.data["folds"].get(name)
         if not isinstance(saved, dict):
             return
+        from .render import dim
+
         groups = {t.id for t in view.snapshot.tickets if not t.leaf}
         known = set(saved.get("known", []))
-        view.collapsed = {g for g in view.collapsed if g not in known} | (
-            set(saved.get("closed", [])) & groups
+        # A dim group starts folded whatever was saved: opening one lasts
+        # until the view closes.
+        faded = {t.id for t in view.snapshot.tickets if not t.leaf and dim(t)}
+        view.collapsed = (
+            {g for g in view.collapsed if g not in known}
+            | (set(saved.get("closed", [])) & groups)
+            | faded
         )
 
     def keep(self, name: str, view: View) -> None:

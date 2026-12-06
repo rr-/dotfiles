@@ -192,7 +192,7 @@ class TabTests(unittest.TestCase):
         app.console.print(app.layout())
         return app.console.file.getvalue()  # type: ignore[attr-defined]
 
-    def test_tab_and_digits_switch_tabs(self) -> None:
+    def test_tab_and_gt_switch_tabs(self) -> None:
         app = app_with()
         screen = self.render(app)
         self.assertIn("NOW 🔴2 │ mine kuu 🔴1 │ misc │ nordhealth 🔴1", screen)
@@ -201,14 +201,17 @@ class TabTests(unittest.TestCase):
         app.key("tab")
         self.assertEqual((app.project, app.view is not None), ("mine", True))
         self.assertIn("mine [", self.render(app))
-        app.key("4")
+        for key in "4gt":  # a bare digit is a count; {N}gt picks a tab
+            app.key(key)
         app.reload_if_due()
         self.assertIsNone(app.view)
         self.assertEqual([ln.ticket for ln in app.now_lines], ["ENT-1"])
-        app.key("backtab")
+        for key in "gT":
+            app.key(key)
         app.reload_if_due()
         self.assertEqual(app.now_lines, [])
-        app.key("1")
+        for key in "1gt":
+            app.key(key)
         app.reload_if_due()
         self.assertEqual(len(app.now_lines), 2)
 
@@ -257,3 +260,12 @@ class BellTests(unittest.TestCase):
         app.bell = False
         app.ring([dataclasses.replace(line, ticket="y")])
         self.assertEqual(out.getvalue().count("\a"), 1)
+
+
+def test_a_count_moves_rather_than_switching_tabs() -> None:
+    # Digits picked tabs, which broke 5j.
+    app = app_with()
+    assert (app.tab_at, app.chosen) == (0, 0)
+    for key in "2j":
+        app.key(key)
+    assert (app.tab_at, app.chosen) == (0, 1)

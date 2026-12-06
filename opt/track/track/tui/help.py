@@ -104,8 +104,8 @@ links (on any row, in any tab; the notes panel lists them)
   O                pick one of its links: j k, then a digit or Enter
 
 tabs (NOW, each top-level project, each identity's catch-all)
-  Tab S-Tab        next / previous tab
-  1 … 9            the Nth tab; 1 is NOW
+  Tab S-Tab gt gT  next / previous tab
+  {N}gt            the Nth tab; 1gt is NOW (a bare digit is a count)
   W                hand the project tab and all under it to another
                    agent (type its name; empty for you)
   Esc ⌫            back to NOW
