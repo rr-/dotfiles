@@ -1,0 +1,304 @@
+#!/usr/bin/env -S uv run --script
+#
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "numpy==2.5.5",
+#     "opencv-python-headless==5.1.0.95",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-11-25T00:00:00Z"
+# ///
+"""Turn a photo of a paper document into a flat, cropped scan.
+
+Finds the four straight edges of the page, warps it to a rectangle, then
+evens out lighting and stretches levels so the paper is white and the ink
+is black.
+"""
+
+import argparse
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+WORK_SIZE = 800
+# How far either side of a candidate edge to compare brightness, in pixels
+# at WORK_SIZE.
+EDGE_OFFSET = 4
+# How far a page edge may lean in the photo, in degrees.
+MAX_TILT = 25
+SAMPLES = 100
+# The page is assumed to cover this central box of the frame.
+CENTRE = (0.3, 0.7)
+# Unsharp-mask strength and mid-tone gamma for the final levels.
+SHARPEN = 0.6
+INK_GAMMA = 1.6
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path, nargs="+")
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=Path,
+        help="where to write results (default: next to the input)",
+    )
+    parser.add_argument(
+        "--color",
+        action="store_true",
+        help="keep colour instead of converting to grayscale",
+    )
+    parser.add_argument(
+        "--margin",
+        type=float,
+        default=0.005,
+        help="fraction of the page to trim from each edge (default: 0.005)",
+    )
+    parser.add_argument(
+        "-q",
+        "--quality",
+        type=int,
+        metavar="1-100",
+        help="write a JPEG at this quality instead of a lossless PNG",
+    )
+    parser.add_argument(
+        "-w",
+        "--width",
+        type=int,
+        help="scale the result down to this width in pixels",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="also write a small preview with the detected outline",
+    )
+    args = parser.parse_args()
+    if args.quality is not None and not 1 <= args.quality <= 100:
+        parser.error("--quality must be between 1 and 100")
+    return args
+
+
+Line = tuple[float, float, float]  # x = c + t * (y - mid)
+
+
+def scan_side(
+    gray: np.ndarray,
+    span: tuple[float, float],
+    limit: int,
+    inward: int,
+    paper: float,
+) -> Line:
+    """Find the page edge on one side of a roughly vertical boundary.
+
+    Candidate lines run from the frame border in to `limit`, at every tilt
+    up to MAX_TILT. Each scores how much brighter it is just inside than
+    just outside, along `span`. `inward` is +1 when the paper lies at
+    larger x.
+    """
+    h, w = gray.shape
+    pad = EDGE_OFFSET + 2
+    # Outside the frame counts as dark, so a page cut off by the frame
+    # still gets an edge there.
+    padded = np.pad(gray, pad)
+    ys = np.linspace(span[0], span[1], SAMPLES, dtype=np.float32)
+    mid = (span[0] + span[1]) / 2
+    tilts = np.tan(np.radians(np.arange(-MAX_TILT, MAX_TILT + 1, 1.0)))
+    tilts = tilts.astype(np.float32)
+    # Ordered from the frame border towards the centre.
+    if inward > 0:
+        offsets = np.arange(0, limit, dtype=np.float32)
+    else:
+        offsets = np.arange(w - 1, limit, -1, dtype=np.float32)
+
+    xs = (
+        offsets[None, :, None]
+        + tilts[:, None, None] * (ys - mid)[None, None, :]
+    )
+    yi = np.clip(np.round(ys).astype(np.int32) + pad, 0, h + 2 * pad - 1)
+
+    def sample(x: np.ndarray) -> np.ndarray:
+        xi = np.clip(np.round(x).astype(np.int32) + pad, 0, w + 2 * pad - 1)
+        return padded[yi, xi]
+
+    inside = sample(xs + inward * EDGE_OFFSET)
+    outside = sample(xs - inward * EDGE_OFFSET)
+    contrast = np.clip((inside - outside) / paper, 0, 1) * (
+        inside > paper * 0.6
+    )
+    score = contrast.mean(axis=2)  # tilts x offsets
+    per_offset = score.max(axis=0)
+
+    # A stack of sheets or a fold can give several parallel edges; the top
+    # sheet's is the one nearest the centre that is nearly the strongest.
+    strong = np.nonzero(per_offset >= per_offset.max() * 0.8)[0]
+    last = strong[-1]
+    first = max(0, last - 2 * EDGE_OFFSET)
+    i = first + int(np.argmax(per_offset[first : last + 1]))
+    return float(offsets[i]), float(tilts[np.argmax(score[:, i])]), mid
+
+
+def intersect(vertical: Line, horizontal: Line) -> tuple[float, float]:
+    """Cross x = cv + tv(y - mv) with y = ch + th(x - mh)."""
+    cv, tv, mv = vertical
+    ch, th, mh = horizontal
+    x = (cv + tv * (ch - th * mh - mv)) / (1 - tv * th)
+    return x, ch + th * (x - mh)
+
+
+def find_page(image: np.ndarray) -> np.ndarray:
+    """Return the page corners (TL, TR, BR, BL) in full-resolution pixels."""
+    h, w = image.shape[:2]
+    scale = WORK_SIZE / max(h, w)
+    small = cv2.resize(
+        image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
+    )
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    # Close over the ink so only the bright surface of the paper is left.
+    gray = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)),
+    )
+    gray = cv2.GaussianBlur(gray, (0, 0), 1.0).astype(np.float32)
+    grayt = np.ascontiguousarray(gray.T)
+
+    sh, sw = gray.shape
+    lo, hi = CENTRE
+    paper = float(
+        np.percentile(
+            gray[int(sh * lo) : int(sh * hi), int(sw * lo) : int(sw * hi)], 90
+        )
+    )
+
+    # Start from the central box, then rescan each side along the span the
+    # other sides now give it.
+    xspan = (sw * lo, sw * hi)
+    yspan = (sh * lo, sh * hi)
+    lspan = rspan = yspan
+    tspan = bspan = xspan
+    for _ in range(3):
+        left = scan_side(gray, lspan, int(sw * lo), 1, paper)
+        right = scan_side(gray, rspan, int(sw * hi), -1, paper)
+        top = scan_side(grayt, tspan, int(sh * lo), 1, paper)
+        bottom = scan_side(grayt, bspan, int(sh * hi), -1, paper)
+        tl, tr = intersect(left, top), intersect(right, top)
+        br, bl = intersect(right, bottom), intersect(left, bottom)
+
+        def inset(a: float, b: float) -> tuple[float, float]:
+            d = (b - a) * 0.05
+            return a + d, b - d
+
+        lspan = inset(max(tl[1], 0), min(bl[1], sh - 1))
+        rspan = inset(max(tr[1], 0), min(br[1], sh - 1))
+        tspan = inset(max(tl[0], 0), min(tr[0], sw - 1))
+        bspan = inset(max(bl[0], 0), min(br[0], sw - 1))
+
+    return np.array([tl, tr, br, bl], dtype=np.float32) / scale
+
+
+def warp(image: np.ndarray, corners: np.ndarray, margin: float) -> np.ndarray:
+    tl, tr, br, bl = corners
+    width = int(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl)))
+    height = int(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr)))
+    target = np.array(
+        [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(corners, target)
+    flat = cv2.warpPerspective(
+        image, matrix, (width, height), flags=cv2.INTER_CUBIC
+    )
+    mx, my = int(width * margin), int(height * margin)
+    return flat[my : height - my, mx : width - mx]
+
+
+def normalize(image: np.ndarray) -> np.ndarray:
+    """Divide out uneven lighting, sharpen, then set paper white, ink black."""
+    h, w = image.shape[:2]
+    channels = []
+    for channel in cv2.split(image):
+        # Estimate the bare paper with a wide median on a reduced copy:
+        # paper is most of any window, so neither the ink nor the bright
+        # halos phone cameras sharpen around it can pull the estimate.
+        small = cv2.resize(
+            channel, (w // 4, h // 4), interpolation=cv2.INTER_AREA
+        )
+        background = cv2.medianBlur(small, 31)
+        background = cv2.resize(
+            background, (w, h), interpolation=cv2.INTER_LINEAR
+        )
+        background = cv2.GaussianBlur(background.astype(np.float32), (0, 0), 8)
+        ratio = channel.astype(np.float32) / np.maximum(background, 1)
+        # Firm up the soft edges of the strokes.
+        ratio = cv2.addWeighted(
+            ratio, 1 + SHARPEN, cv2.GaussianBlur(ratio, (0, 0), 2), -SHARPEN, 0
+        )
+        channels.append(ratio)
+    flat = cv2.merge(channels) if len(channels) > 1 else channels[0]
+
+    # Paper sits at ratio ~1; set white a little under it so its texture
+    # and the halos clip away, and black at the darkest ink.
+    white = float(np.median(flat)) * 0.92
+    black = float(np.percentile(flat, 0.5))
+    out = np.clip((flat - black) / max(white - black, 1e-6), 0, 1)
+    # Darken the mid-tones so thin strokes read solid.
+    out = out**INK_GAMMA
+    return (out * 255).astype(np.uint8)
+
+
+def debug_preview(image: np.ndarray, corners: np.ndarray, path: Path) -> None:
+    scale = 400 / max(image.shape[:2])
+    small = cv2.resize(
+        image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
+    )
+    pts = (corners * scale).astype(np.int32)
+    cv2.polylines(small, [pts], True, (0, 0, 255), 2)
+    cv2.imwrite(str(path), small)
+
+
+def process(path: Path, args: argparse.Namespace) -> Path:
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise RuntimeError(f"cannot read {path}")
+
+    corners = find_page(image)
+    page = warp(image, corners, args.margin)
+    if not args.color:
+        page = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    result = normalize(page)
+    if args.width and args.width < result.shape[1]:
+        height = round(result.shape[0] * args.width / result.shape[1])
+        result = cv2.resize(
+            result, (args.width, height), interpolation=cv2.INTER_AREA
+        )
+
+    out_dir = args.output_dir or path.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if args.quality is None:
+        out_path = out_dir / f"{path.stem}-scan.png"
+        params = [cv2.IMWRITE_PNG_COMPRESSION, 9]
+    else:
+        out_path = out_dir / f"{path.stem}-scan.jpg"
+        params = [
+            cv2.IMWRITE_JPEG_QUALITY,
+            args.quality,
+            cv2.IMWRITE_JPEG_OPTIMIZE,
+            1,
+        ]
+    cv2.imwrite(str(out_path), result, params)
+    if args.debug:
+        debug_preview(image, corners, out_dir / f"{path.stem}-outline.jpg")
+    return out_path
+
+
+def main() -> None:
+    args = parse_args()
+    for path in args.path:
+        print(f"{path} -> {process(path, args)}")
+
+
+if __name__ == "__main__":
+    main()
