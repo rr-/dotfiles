@@ -112,7 +112,7 @@ class PlaceTests(DepthCase):
             changes.move_under(self.store, "demo/b", "-")
         self.assertEqual(self.store.load("demo").row("b")["parent"], "")
         self.chain()
-        with self.assertRaisesRegex(TrackError, "that plan's tickets"):
+        with self.assertRaisesRegex(TrackError, "under a local ticket or a project"):
             changes.move_under(self.store, "b", "ENT-1", "demo")
 
 
@@ -429,3 +429,47 @@ class FocusTests(DepthCase):
         self.assertIn("Demo task", text)
         self.assertNotIn("Other task", text)
         self.assertNotIn("The thing", text)  # ENT-1's title
+
+
+def _two_projects(store):  # type: ignore[no-untyped-def]
+    head = "| id | parent | item | size | status |\n|---|---|---|---|---|\n"
+    seed(
+        store,
+        "oth",
+        f"# oth\n\n{head}| t | | T | M | hold |\n| c | t | C | S | todo |\n",
+    )
+    seed(store, "misc", f"# misc\n\n{head}| old | | Old | S | done |\n")
+    store.db.execute("UPDATE items SET identity = 'nordhealth'")
+
+
+def test_a_ticket_moves_to_another_project_with_all_it_carries(store) -> None:
+    # Kuu could not move oth-refactors/llvm-ternary to misc and had to copy
+    # it by hand, leaving the old one behind.
+    _two_projects(store)
+    store.append_note("oth", "t", "note", "why it is parked")
+    rem.write(store, CFG, GITLAB, mr(12))
+    rem.link(store, "group/repo!12", "oth/t")
+    said = changes.move_under(store, "t", "misc", "oth")
+    assert said == "t: moved from oth to misc with 1 under it"
+    assert [r["slug"] for r in store.ticket_rows("oth")] == []
+    plan = store.load("misc")
+    assert [r["id"] for r in plan.rows] == ["old", "t", "c"]
+    assert plan.row("c")["parent"] == "t"
+    assert "why it is parked" in (store.notes("misc", "t") or "")
+    moved = store.item_id("misc", "t")
+    mr_id = rem.find(store, "group/repo!12")["id"]
+    assert rem.graph(store).of(mr_id) == {moved}
+
+
+def test_moving_under_another_projects_ticket_and_a_taken_id(store) -> None:
+    _two_projects(store)
+    changes.move_under(store, "c", "misc/old", "oth")
+    assert store.load("misc").row("c")["parent"] == "old"
+    seed_head = "| id | parent | item | size | status |\n|---|---|---|---|---|\n"
+    seed(store, "third", f"# third\n\n{seed_head}| t | | Other T | S | todo |\n")
+    try:
+        changes.move_under(store, "t", "third", "oth")
+    except TrackError as error:
+        assert "third has t already" in str(error)
+    else:
+        raise AssertionError("moved onto a taken id")

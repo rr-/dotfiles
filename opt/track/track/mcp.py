@@ -357,7 +357,11 @@ def track_move(
     (under; "-" puts it back where its own rules put it). id and under are
     slugs of the project, project/slug, or remote keys (ENT-4391,
     repo!12); a remote item placed by hand stays there until moved again.
-    With both, it moves under first, then among its new siblings."""
+    A local ticket moves to another project with under=<project> or
+    under=<project>/<slug>: everything under it, its notes, events,
+    decisions and links go along, and its id stays (refused when the
+    project has that id already). With both, it moves under first, then
+    among its new siblings."""
     if (where in ("before", "after")) != (other is not None):
         raise TrackError("other goes with before and after, and only with them")
     if under is not None:

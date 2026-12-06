@@ -391,11 +391,18 @@ def move_under(
             parent = "-"
         else:
             target = find_item(store, under, row["project"])
-            if target["source"] != "local" or target["project"] != row["project"]:
+            if target["source"] != "local":
                 raise TrackError(
-                    f"{key} is a ticket of {row['project']}: it moves under one of "
-                    "that plan's tickets, or to its top with under='-'"
+                    f"{key} is a local ticket: it moves under a local ticket or "
+                    "a project, or to its plan's top with under='-'"
                 )
+            if target["project"] != row["project"]:
+                said = to_project(store, row, target)
+                if where:
+                    said += "; " + move(
+                        store, store.load(target["project"]), row["slug"], where, other
+                    )
+                return said
             if target["kind"] == "project":
                 parent = "-"
             else:
@@ -420,6 +427,53 @@ def move_under(
         raise TrackError(f"{under} is {name} or under it; that would make a cycle")
     store.event(row["id"], "place", {"under": target["id"], "key": under})
     return f"{name}: placed under {under}"
+
+
+def to_project(store: Store, row: sqlite3.Row, target: sqlite3.Row) -> str:
+    """Moves a local ticket and everything under it to another project, at
+    its top or under one of its tickets. Notes, events, decisions, threads
+    and links go along, as they hang off the items; the id stays, so the
+    target must not have it already."""
+    old, new = row["project"], target["project"]
+    moving = [row]
+    at = 0
+    while at < len(moving):
+        moving += store.db.execute(
+            "SELECT * FROM items WHERE parent = ? AND kind = 'ticket'"
+            " AND deleted IS NULL",
+            (moving[at]["id"],),
+        ).fetchall()
+        at += 1
+    taken = {
+        r["slug"]
+        for r in store.ticket_rows(new)
+        if r["slug"] in {m["slug"] for m in moving}
+    }
+    if taken:
+        raise TrackError(f"{new} has {', '.join(sorted(taken))} already; rename first")
+    parent = target["id"]
+    with store.atomic():
+        last = store.db.execute(
+            "SELECT MAX(pos) FROM items WHERE parent = ? AND deleted IS NULL",
+            (parent,),
+        ).fetchone()[0]
+        store.db.execute(
+            "UPDATE items SET parent = ?, pos = ? WHERE id = ?",
+            (parent, (last if last is not None else -1) + 1, row["id"]),
+        )
+        for item in moving:
+            store.db.execute(
+                "UPDATE items SET project = ? WHERE id = ?", (new, item["id"])
+            )
+            store.db.execute(
+                "UPDATE links SET other = ? WHERE other = ?",
+                (f"local:{new}/{item['slug']}", f"local:{old}/{item['slug']}"),
+            )
+            store.event(item["id"], "move", {"from": old, "to": new})
+        place = new if target["kind"] == "project" else f"{new}/{target['slug']}"
+        store.commit(f"{old}/{row['slug']}: moved to {place}")
+    more = f" with {len(moving) - 1} under it" if len(moving) > 1 else ""
+    return f"{row['slug']}: moved from {old} to {place}{more}"
 
 
 def note(store: Store, plan: Plan, ticket: str, text: str, heading: str) -> str:
