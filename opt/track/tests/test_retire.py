@@ -125,3 +125,17 @@ def test_a_retired_projects_pull_requests_go_to_the_catch_all(store) -> None:
     assert router.project(pull) is None
     assert router.tab(pull | {"identity": "private"}) == "misc"
     assert "trx" not in [t.name for t in tabs.tabs(store, CFG)]
+
+
+def test_the_tools_retire_revive_and_say_a_write_landed_on_a_retired_project() -> None:
+    mcp = pytest.importorskip("track.mcp")
+    for name in mcp.store.projects():
+        mcp.store.remove(name)
+    seed(mcp.store, "th04", PLAN)
+    assert mcp.track_retire("th04").startswith("th04: retired")
+    assert mcp.track_projects() == "th04: retired"
+    said = mcp.track_set("b", "done", project="th04")
+    assert said.endswith("(note: th04 is retired; track_revive brings it back)")
+    assert mcp.store.ticket_rows("th04")[1]["state"] == "done"
+    assert mcp.track_revive("th04") == "th04: revived, back as it was"
+    assert "retired" not in mcp.track_set("b", "todo", project="th04")

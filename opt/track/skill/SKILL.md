@@ -107,6 +107,10 @@ track_bulk edits add=[...]      add tickets, then {id: {column: value}} (under= 
 track_new name [repos] [under]  a project — only when the user asked; top level
                                 it is a tab, owned by you (TRACK_AGENT)
 track_owner project agent       hand a tab and all under it to another agent
+track_retire project            when the user says so ("retire th04"): its tab, its items
+                                in NOW and its sessions' news go; nothing is deleted, no
+                                approval needed; writes still work and say it is retired
+track_revive project            bring a retired project back exactly as it was
 track_decision_ask question ... a choice for the user; returns an id like q12
 track_decisions [status]        open decisions, one line each
 track_decision_answer id answer the user's answer given in chat

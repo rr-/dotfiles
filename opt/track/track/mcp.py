@@ -87,8 +87,11 @@ def plan(project: str | None) -> Plan:
 
 
 def change(project: str | None, action: Callable[[Plan], str]) -> str:
+    """Runs a write on the project's plan in one transaction; the answer
+    says so when the project is retired."""
     with store.atomic():
-        return action(plan(project))
+        loaded = plan(project)
+        return action(loaded) + rules.retired_note(store, loaded.name)
 
 
 def settle(action: Callable[[], str]) -> str:
@@ -98,9 +101,13 @@ def settle(action: Callable[[], str]) -> str:
 
 @server.tool(annotations=READ_ONLY)
 def track_projects() -> str:
-    """Every project with its progress bar and status tally."""
+    """Every project with its progress bar and status tally; a retired
+    one in one line."""
+    retired = store.retired()
     return "\n".join(
-        text.summary(store.load(name), words=True, store=store)
+        f"{name}: retired"
+        if name in retired
+        else text.summary(store.load(name), words=True, store=store)
         for name in store.projects()
     )
 
@@ -480,6 +487,21 @@ def track_owner(project: str, agent: str) -> str:
     Owners change hands, never mix: from then on only the new owner's
     sessions hear its news, and the previous owner's are told it left."""
     return settle(lambda: rules.set_owner(store, project, agent))
+
+
+@server.tool(annotations=LOCAL_WRITE)
+def track_retire(project: str) -> str:
+    """Retires a project when the user says it is over for now ("retire
+    th04"): its tab, its items in NOW and its sessions' news go; nothing
+    is deleted, writes to it still work, and track_revive brings it back
+    as it was. Needs no approval."""
+    return settle(lambda: rules.retire(store, project))
+
+
+@server.tool(annotations=LOCAL_WRITE)
+def track_revive(project: str) -> str:
+    """Brings a retired project back exactly as it was before track_retire."""
+    return settle(lambda: rules.revive(store, project))
 
 
 @server.tool(annotations=LOCAL_WRITE)
