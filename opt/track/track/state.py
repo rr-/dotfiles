@@ -44,14 +44,14 @@ GLYPH = {
     Word.NONE: "➖",
 }
 # The mark beside a red dot, by reason; any other reason of the user's is !.
-MARKS = {"ask": "❓", "reply": "↩", "ci": "✗", "merge": "⇥"}
+MARKS = {"ask": "❓", "read": "↩", "reply": "↩", "ci": "✗", "merge": "⇥"}
 REVIEW = "review"  # drawn alone, as the identity's glyph: 👁, 💋 in private
 MERGING = "🔀"  # agent·merging, drawn alone
 HOLLOW = "⭕"  # a roll-up with something of the user's below
 # Most pressing first: the words, and the user's reasons among themselves.
 ORDER = {w: i for i, w in enumerate(("user", "agent", "other", "todo", "hold"))}
 ORDER.update(done=5, none=6)
-FIRST = ("ask", "review", "reply", "ci", "merge")
+FIRST = ("ask", "review", "read", "reply", "ci", "merge")
 LIVE = (Word.USER, Word.AGENT, Word.OTHER)
 
 
@@ -129,19 +129,26 @@ def resolve(
     decisions: tuple[Decision, ...] = (),
     thread: dict[str, Any] | None = None,
     mrs: tuple[dict[str, Any], ...] = (),
+    unread: tuple[int, str] | None = None,
 ) -> State:
     """A local item's state: an open question to the user, a thread waiting
     on an agent, its pull requests merged or merging, else its claim.
 
     claim is the stored word ("" for a project, which has none); decisions
     are the open ones about it; thread is the user's message waiting on an
-    agent; mrs are the linked change requests' remote state.
+    agent; mrs are the linked change requests' remote state; unread
+    counts the agent's code review replies the user has not seen, which
+    make it the user's to read whatever the agent claims.
     """
     asking = [d for d in decisions if d.status == "open" and d.active]
     if asking:
         first = min(asking, key=lambda d: d.number)
         when = first.thread[-1].created if first.thread else first.created
         return State(Word.USER, "ask", f"{first.id}: {first.question}", when)
+    if unread is not None and claim not in (Word.DONE, Word.NONE):
+        count, at = unread
+        said = "a review reply" if count == 1 else f"{count} review replies"
+        return State(Word.USER, "read", f"{said} to read in git review", at)
     if thread is not None:
         at = thread["messages"][-1]["created"]
         return State(Word.AGENT, "reply", "your message waits on an agent", at)
@@ -429,6 +436,7 @@ def project_states(
     roll-up), and every ticket's, in plan order."""
     links = links or rem.graph(store)
     waits = messages.waiting(store) if waits is None else waits
+    unread = messages.unread(store)
     plan = store.load(name)
     children = plan.children()
     times = moved_at(store, name)
@@ -454,6 +462,7 @@ def project_states(
             decided,
             waits.get(item),
             linked_mrs(store, links, item),
+            unread.get(item),
         )
     tickets = [
         Leaf(
@@ -508,6 +517,9 @@ ACTIONS: dict[tuple[str, str], tuple[Action, ...]] = {
         Action("review", "open", "open git review on the stored range", "R"),
     ),
     (Word.USER, "ask"): (Action("answer", "open", "answer it", "?"),),
+    (Word.USER, "read"): (
+        Action("read", "open", "read the replies in git review", "R"),
+    ),
     (Word.USER, "ci"): (
         Action("retry", "run", "retry the pipeline", "retry"),
         Action(

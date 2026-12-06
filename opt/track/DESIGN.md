@@ -157,7 +157,7 @@ the sort order and the actions; a **why**, one line for people; and
 
 | word | reasons |
 |---|---|
-| `user` | `ask` ❓, `review` 👁/💋, `reply` ↩, `ci` ✗, `merge` ⇥; `conflict draft manual reviewer task work` all draw `!` |
+| `user` | `ask` ❓, `review` 👁/💋, `read` ↩, `reply` ↩, `ci` ✗, `merge` ⇥; `conflict draft manual reviewer task work` all draw `!` |
 | `agent` | `work`, `reply` (the user wrote; an agent must answer), `land`, `merging` 🔀, `ci` |
 | `other` | `review author draft maintainers nudge qa work` |
 | `done` | `merged closed` |
@@ -176,11 +176,15 @@ claim comes from `track_set`, `track_handoff` or a key in the live view.
 `state.resolve` then applies, first match wins:
 
 1. an open decision about it → `user·ask`;
-2. a message of the user's waiting on an agent → `agent·reply`;
-3. a decision the user replied under → `agent·reply`;
-4. a live claim with a linked change request in a merge queue or on
+2. an agent's reply on one of its code review threads that the user has
+   not seen (newer than git review last opening or closing on this
+   item), on a live claim → `user·read` ↩, until the user opens the
+   review or answers;
+3. a message of the user's waiting on an agent → `agent·reply`;
+4. a decision the user replied under → `agent·reply`;
+5. a live claim with a linked change request in a merge queue or on
    auto-merge → `agent·merging`;
-5. else the claim.
+6. else the claim.
 
 A merged PR never makes a ticket done on read. The **landed sweep**
 (`remote.landed`, run at the end of every sync) stores `done` with the
@@ -763,6 +767,7 @@ all of them with why any cannot run here. Agents read the same list with
 |---|---|---|
 | `user·review` | open git review on the stored range (a remote item: open it on the forge) | open |
 | `user·ask` | answer it | open |
+| `user·read` | read the replies in git review | open |
 | `user·ci` | retry the pipeline; or hand the failed job to the agent | run; dispatch |
 | `user·merge` | merge it | run |
 | `user·conflict` | hand the rebase to the agent | dispatch |

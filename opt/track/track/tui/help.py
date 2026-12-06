@@ -14,6 +14,7 @@ WORDS = {
 }
 REASONS = {
     "ask": "a question for you",
+    "read": "an agent answered your review comment",
     "reply": "a reply waits on you",
     "ci": "its pipeline failed",
     "merge": "ready for you to merge",

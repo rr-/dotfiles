@@ -541,3 +541,61 @@ class MigrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def ticket_state(store, ticket: str):  # type: ignore[no-untyped-def]
+    from track import state
+
+    leaves = state.project_states(store, "demo")[1]
+    return next(leaf.state for leaf in leaves if leaf.slug == ticket)
+
+
+def test_an_agents_review_reply_is_the_users_to_read(store, tmp_path) -> None:
+    # The ticket stayed blue while the agent worked, with nothing to say
+    # a reply to the user's review comment waited for them.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("base\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Base")
+    git(repo, "switch", "-qc", "pr/a")
+    seed(store, "demo", PLAN, repos=[str(repo)])
+    changes.handoff(
+        store,
+        store.load("demo"),
+        "a",
+        "done",
+        next="review",
+        branch="pr/a",
+        range="main..pr/a",
+    )
+    ctx = reviews.Context(str(repo), str(repo), "pr/a")
+    reviews.append(store, ctx, COMMENT)
+    changes.set_status(store, store.load("demo"), "a", "agent", "work")
+    assert ticket_state(store, "a").word == "agent"
+
+    done = reviews.reply(store, "c1", "because")
+    found = ticket_state(store, "a")
+    assert (found.word, found.reason) == ("user", "read")
+    assert found.glyph() == "🔴↩"
+    assert found.why == "a review reply to read in git review"
+
+    # A review of another branch shows other threads: still unread.
+    store.event(store.item_id("demo", "b"), "review_opened", {"repo": str(repo)})
+    assert ticket_state(store, "a").reason == "read"
+    store.event(store.item_id("demo", "a"), "review_opened", {"repo": str(repo)})
+    assert ticket_state(store, "a").word == "agent"
+
+    # git review writes whole seconds; keep the next reply clearly later.
+    store.db.execute(
+        "UPDATE events SET at = '2000-01-01T00:00:00' WHERE kind = 'review_opened'"
+    )
+    reviews.reply(store, done["id"], "and more")
+    assert ticket_state(store, "a").reason == "read"
+    reviews.append(
+        store,
+        ctx,
+        {**REPLY, "id": "u2", "author": "me", "created": "2999-01-01T00:00:00Z"},
+    )
+    assert ticket_state(store, "a").word == "agent"
