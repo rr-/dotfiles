@@ -341,7 +341,7 @@ def delivery_lock(session: str, wait: bool = True) -> Iterator[bool]:
 
 
 def clean_stale(directory: Path, now: float) -> None:
-    for pattern in ("*.seen", "*.lock", "*.wait", "*.doing"):
+    for pattern in ("*.seen", "*.lock", "*.wait", "*.doing", "*.sent"):
         for path in directory.glob(pattern):
             try:
                 if now - path.stat().st_mtime > STALE_SECONDS:
@@ -483,6 +483,36 @@ class Cut:
         return n
 
 
+def settled(store: Store, row: sqlite3.Row, seen: Path) -> sqlite3.Row:
+    """The session's row once its earlier deliveries are settled: lines a
+    Claude session never received are unread again (track.receipts)."""
+    from . import receipts, sessions
+
+    if row["harness"] != "claude":
+        return row
+    if receipts.check(seen, str(row["transcript"] or "")):
+        receipts.forget(store, row["id"])
+        return sessions.get(store, row["id"]) or row
+    return row
+
+
+def delivery(
+    store: Store, row: sqlite3.Row, seen: Path, head: str
+) -> tuple[list[str], str]:
+    """news() with a receipt: its lines and the head that tags them."""
+    from . import receipts
+
+    row = settled(store, row, seen)
+    before = seen.read_bytes()
+    lines, left = news(store, row, seen)
+    if not lines:
+        return [], ""
+    mark = receipts.tag()
+    if row["harness"] == "claude":
+        receipts.note(seen, before, mark)
+    return lines, context(lines, receipts.tagged(head, mark), left)
+
+
 def first_look(store: Store, row: sqlite3.Row, seen: Path) -> tuple[list[str], int]:
     """A new session's look: everything there so far is marked seen, but
     messages still waiting on an agent and items in its scope whose state
@@ -555,14 +585,13 @@ def hook(store: Store, stdin: str, event: str = "UserPromptSubmit") -> str:
             return ""
         if not seen.exists():
             lines, left = first_look(store, row, seen)
-            head = FIRST_LOOK
+            text = context(lines, FIRST_LOOK, left) if lines else ""
         elif event == "SessionStart":
             return ""
         else:
-            lines, left = news(store, row, seen)
-            head = NEWS
+            lines, text = delivery(store, row, seen, NEWS)
     clean_stale(seen.parent, time.time())
-    return output(event, context(lines, head, left)) if lines else ""
+    return output(event, text) if lines else ""
 
 
 def ended(store: Store, stdin: str) -> None:

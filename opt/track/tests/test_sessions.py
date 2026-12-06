@@ -20,7 +20,7 @@ from test_messages import GITHUB, pr
 from test_remote import CFG
 
 from support import StoreCase, seed
-from track import bus, changes, inbox, messages, sessions, waiter
+from track import bus, changes, inbox, messages, receipts, sessions, waiter
 from track import remote as rem
 from track.store import SCHEMA_VERSION
 
@@ -81,6 +81,9 @@ class SessionCase(StoreCase):
         self.env = patch.dict(os.environ, {"TRACK_HOME": str(self.root / "home")})
         self.env.start()
         self.addCleanup(self.env.stop)
+        later = patch.object(receipts, "check_later")
+        later.start()
+        self.addCleanup(later.stop)
         os.environ.pop("TRACK_AGENT", None)
         self.repo = self.root / "repo"
         self.repo.mkdir()

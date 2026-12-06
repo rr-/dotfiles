@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import inbox, paths, sessions
+from . import inbox, paths, receipts, sessions
 from .store import Store
 
 POLL = 2.0  # seconds between looks
@@ -131,6 +131,7 @@ def wait(
                 row = sessions.get(store, session)
                 if row is None or row["last_active"] != active:
                     return 0
+                row = inbox.settled(store, row, seen)
                 before = seen.read_bytes()
                 lines = inbox.unseen(
                     store,
@@ -140,8 +141,12 @@ def wait(
                     fits=(cut := inbox.Cut(WAKE)),
                 )
                 if lines:
-                    text = inbox.context(lines, WAKE, cut.left)
+                    mark = receipts.tag()
+                    text = inbox.context(lines, receipts.tagged(WAKE, mark), cut.left)
                     if row["harness"] == "claude" and deliver is None:
+                        # A wake Claude Code drops goes back to unread.
+                        receipts.note(seen, before, mark)
+                        receipts.check_later(session)
                         print(text, file=sys.stderr)
                         return 2
                     if (deliver or queue)(row, text):

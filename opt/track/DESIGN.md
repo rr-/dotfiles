@@ -724,6 +724,18 @@ lands on a turn that has started.
   `session_id`; without it, track looks for the rollout whose cwd and
   start time match, and records no thread rather than guess.
 
+**Receipts** (`track/receipts.py`). Printing is not delivering: Claude
+Code has dropped a wake now and then, and a hook's context may be lost,
+while the lines were already marked seen. So a Claude delivery tags its
+head line (`(track inbox #a1b2c3)`) and notes the keys it marked in
+`inbox/<session>.sent`. After 20 s the tag must be in the session's
+transcript; when it is not, its keys go back to unread and the
+session's next look prints them again. The prompt hook, the tool hook
+and the waiter settle a session's deliveries before they look; after a
+wake, a detached process settles them 25 s later, since an idle
+session's next look is the user's next prompt. Codex is not checked:
+`codex queue` says whether it delivered.
+
 The `sessions` table holds per session: id (Claude session id or Codex
 thread), harness, agent, `CODEX_HOME`, thread, transcript, pid, cwd,
 branch, item, tmux pane, status (`working`, `idle`, `ended`), doing,

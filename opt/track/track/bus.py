@@ -239,12 +239,12 @@ def news(payload: dict[str, Any], db: Path | None = None) -> str:
                 sessions.moved(session)
             if row is None or not seen.exists():
                 return ""
-            lines, left = inbox.news(store, row, seen)
+            lines, text = inbox.delivery(store, row, seen, inbox.NEWS)
     finally:
         store.close()
     if not lines:
         return ""
-    return inbox.output("PostToolUse", inbox.context(lines, inbox.NEWS, left))
+    return inbox.output("PostToolUse", text)
 
 
 # The track side: react
