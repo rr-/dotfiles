@@ -593,6 +593,58 @@ class SqliteStore:
         self.project_touched = name
         return before
 
+    def retired(self) -> set[str]:
+        """The retired projects (none·retired), with every project under one."""
+        rows = self.db.execute(
+            "SELECT id, slug, parent, state, reason FROM items"
+            " WHERE kind = 'project' AND deleted IS NULL"
+        ).fetchall()
+        by_id = {r["id"]: r for r in rows}
+        found = set()
+        for row in rows:
+            up, seen = row, set()
+            while up is not None and up["id"] not in seen:
+                if (up["state"], up["reason"]) == ("none", "retired"):
+                    found.add(row["slug"])
+                    break
+                seen.add(up["id"])
+                up = by_id.get(up["parent"])
+        return found
+
+    def retire(self, name: str) -> None:
+        """Marks the project none·retired and records what it was, which
+        revive puts back. Nothing else changes."""
+        with self.atomic():
+            project = self.project_row(name)
+            before = {k: project[k] for k in ("state", "reason", "why")}
+            self.db.execute(
+                "UPDATE items SET state = 'none', reason = 'retired', why = '',"
+                " updated = ? WHERE id = ?",
+                (now(), project["id"]),
+            )
+            self.event(project["id"], "retire", before)
+        self.project_touched = name
+
+    def revive(self, name: str) -> None:
+        """Puts back the state the project had when it was last retired."""
+        with self.atomic():
+            project = self.project_row(name)
+            last = self.events(project["id"], ("retire",))
+            before = json.loads(last[-1]["payload"]) if last else {}
+            self.db.execute(
+                "UPDATE items SET state = ?, reason = ?, why = ?, updated = ?"
+                " WHERE id = ?",
+                (
+                    before.get("state", "todo"),
+                    before.get("reason", ""),
+                    before.get("why", ""),
+                    now(),
+                    project["id"],
+                ),
+            )
+            self.event(project["id"], "revive", before)
+        self.project_touched = name
+
     def rename(self, name: str, new: str) -> None:
         if new in self.projects():
             raise TrackError(f"project {new} exists")

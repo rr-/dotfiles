@@ -454,16 +454,22 @@ def scope(store: Store, row: sqlite3.Row) -> Scope:
     from .inbox import repo_here
 
     agent = row["agent"]
+    retired = store.retired()
     if row["item"] is not None:
         item = store.item(row["item"])
         if (
             item is not None
             and item["deleted"] is None
+            and item["project"] not in retired
             and not elsewhere(store, agent, item["project"])
         ):
             return Scope(frozenset({item["project"]}), why="branch", agent=agent)
     cwd = str(row["cwd"] or "")
     names = listing(store, cwd) if cwd else []
+    if gone := [name for name in names if name in retired]:
+        names = [name for name in names if name not in retired]
+        if not names:
+            return Scope(why=f"retired: {', '.join(gone)}", agent=agent)
     if mine := owned(store, agent, names):
         return Scope(frozenset(mine), why="owner", agent=agent)
     free = [name for name in names if not elsewhere(store, agent, name)]

@@ -313,7 +313,10 @@ def groups(
         return any(n.state.live for n in nodes)
 
     placed: set[str] = set()
+    retired = store.retired()
     for name in store.projects(identity):
+        if name in retired:
+            continue
         who = store.identity(name)
         project_ball, leaves = states.project_states(store, name, links, waits)
         if project_ball.own:

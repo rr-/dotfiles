@@ -108,6 +108,7 @@ class Router:
         self.links = links or rem.graph(store)
         self.parents = parents or tree.Parents(store, cfg, self.links)
         self.top = {n: top_of(store, cfg, n) for n in all_projects(store, cfg)}
+        self.retired = store.retired()
 
     def local_above(self, item: int) -> sqlite3.Row | None:
         """The nearest local ticket above an item (5.4), if one is."""
@@ -122,10 +123,11 @@ class Router:
         a project's match, else the project of a local ticket it sits
         under (a change request's linked one, or one it was placed under)."""
         claimed = matched(self.cfg, row)
-        if claimed:
-            return claimed
-        found = self.local_above(row["id"])
-        return found["project"] if found is not None else None
+        if claimed is None:
+            above = self.local_above(row["id"])
+            claimed = above["project"] if above is not None else None
+        # A retired project's items go to the catch-all.
+        return None if claimed in self.retired else claimed
 
     def tab(self, row: sqlite3.Row) -> str:
         if row["source"] == "local":
@@ -154,6 +156,8 @@ def tabs(store: Store, cfg: Config, buried: bool = False) -> list[Tab]:
         if buried or rem.burial(store, row["id"]) is None:
             tally(router.tab(row), ball)
     for name in store.projects():
+        if name in router.retired:
+            continue
         _, leaves = states.project_states(store, name, links)
         for leaf in leaves:
             if leaf.leaf:
@@ -166,9 +170,13 @@ def tabs(store: Store, cfg: Config, buried: bool = False) -> list[Tab]:
     out = [Tab(NOW, "now", count=total, review=sum(review.values()))]
     for identity in order:
         for name in sorted(n for n, top in router.top.items() if top == n):
-            if identity_of(store, cfg, name) != identity:
+            if identity_of(store, cfg, name) != identity or name in router.retired:
                 continue
-            nested = [n for n, top in router.top.items() if top == name and n != name]
+            nested = [
+                n
+                for n, top in router.top.items()
+                if top == name and n != name and n not in router.retired
+            ]
             owner = store.owner(name) if name in store.projects() else ""
             out.append(
                 Tab(

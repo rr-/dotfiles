@@ -305,6 +305,8 @@ def here(store: Store, path: str | None, as_json: bool) -> str:
             ticket=found.ticket,
         )
         return json.dumps(data, ensure_ascii=False, indent=2)
+    if found.project in store.retired():
+        return retired_line(found.project)
     lines = [text.brief(store, store.load(found.project))]
     if found.ticket:
         plan = store.load(found.project)
@@ -313,6 +315,10 @@ def here(store: Store, path: str | None, as_json: bool) -> str:
             f"{plan.states()[found.ticket]} — {plan.row(found.ticket).get('item', '')}"
         )
     return "\n".join(lines)
+
+
+def retired_line(name: str) -> str:
+    return f"{name}: retired (track_revive brings it back)"
 
 
 def kick(store: Store) -> None:
@@ -420,9 +426,16 @@ def run(argv: list[str], store: Store | None) -> None:
 
         live_view(store, a.project, a.refresh, a.buried)
     elif a.project:
-        print(text.detail(store, store.load(a.project)))
+        if a.project in store.retired():
+            print(retired_line(a.project))
+        else:
+            print(text.detail(store, store.load(a.project)))
     elif not names:
         print("no projects yet")
     else:
+        retired = store.retired()
         for name in names:
-            print(text.summary(store.load(name), store=store))
+            if name in retired:
+                print(retired_line(name))
+            else:
+                print(text.summary(store.load(name), store=store))

@@ -576,6 +576,41 @@ def set_owner(store: Store, name: str, agent: str) -> str:
     )
 
 
+def retire(store: Store, name: str) -> str:
+    """Retires a project: its tab, its items in NOW and its sessions' news
+    go; nothing is deleted, and writes to it still work."""
+    if name in store.retired():
+        return f"{name}: already retired"
+    store.retire(name)
+    store.commit(f"{name}: retired")
+    return (
+        f"{name}: retired; its tab, its items in NOW and its sessions' news are"
+        " gone, nothing is deleted; track_revive brings it back"
+    )
+
+
+def revive(store: Store, name: str) -> str:
+    """Brings a retired project back as it was."""
+    row = store.project_row(name)
+    if (row["state"], row["reason"]) != ("none", "retired"):
+        if name in store.retired():
+            up = store.project_parent(name)
+            while up and store.project_row(up)["reason"] != "retired":
+                up = store.project_parent(up)
+            raise TrackError(f"{name} is under {up}, which is retired; revive {up}")
+        return f"{name}: not retired"
+    store.revive(name)
+    store.commit(f"{name}: revived")
+    return f"{name}: revived, back as it was"
+
+
+def retired_note(store: Store, name: str) -> str:
+    """The line a write to a retired project ends with, or ""."""
+    if name in store.retired():
+        return f"\n(note: {name} is retired; track_revive brings it back)"
+    return ""
+
+
 def rename_project(store: Store, name: str, new: str) -> str:
     """Renames a project with its notes; the repos file comes along."""
     if not re.fullmatch(SLUG, new):
