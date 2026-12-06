@@ -1,7 +1,8 @@
 """The track command: the live view in a terminal, terse text when piped.
 
-The command line only reads. Changes come from the
-live view's keys and from the MCP server, both through track.changes.
+The command line mostly reads; message, bury and link write. Every
+change goes through track.changes, from here, the live view's keys
+or the MCP server.
 
   track [project]           live view, or terse text when piped
   track --here [PATH]       what the SessionStart hook prints

@@ -194,3 +194,29 @@ class ReactTests(StoreCase):
             clock=lambda: next(ticks),
         )
         self.assertEqual(said, [])
+
+
+def test_a_refetched_merge_lands_its_ticket_at_once(
+    store, tmp_path, monkeypatch
+) -> None:
+    # Only the full sync ran the landed sweep, so a merge an agent made
+    # left its ticket claimed until the next sync.
+    monkeypatch.setenv("TRACK_HOME", str(tmp_path))
+    rem.write(store, CFG, CFG.connectors["nh-gitlab"], mr())
+    swept: list[object] = []
+    monkeypatch.setattr(rem, "landed", lambda s: swept.append(s) or ["oth/t"])
+    fresh = FakeAdapter([], {"group/repo!12": mr(state="merged")})
+    said = bus.react(
+        ["group/repo!12"], store=store, cfg=CFG, factory=lambda c: fresh, delay=0
+    )
+    assert "react: landed oth/t" in said
+    assert swept == [store]
+
+
+def test_nothing_refetched_sweeps_nothing(store, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("TRACK_HOME", str(tmp_path))
+    monkeypatch.setattr(rem, "landed", lambda s: ["oth/t"])
+    said = bus.react(
+        [], repo=str(tmp_path), branches=["nope"], store=store, cfg=CFG, delay=0
+    )
+    assert said == ["react: no open change request from nope"]
