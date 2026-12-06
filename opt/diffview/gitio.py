@@ -122,6 +122,26 @@ def range_base(rng: str) -> str:
     return base or "HEAD"
 
 
+def mainline() -> str | None:
+    """The branch work lands on: origin/HEAD, else origin/main or
+    origin/master, else main or master; None in a repository with none."""
+    proc = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "origin/HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0 and proc.stdout.strip() not in ("", "origin/HEAD"):
+        return proc.stdout.strip()
+    for ref in ("origin/main", "origin/master", "main", "master"):
+        found = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"],
+            capture_output=True,
+        )
+        if found.returncode == 0:
+            return ref
+    return None
+
+
 def titles_in(rev: str) -> set[str]:
     """The subject of every commit reachable from rev."""
     proc = subprocess.run(

@@ -14,6 +14,7 @@ from .gitio import (
     branch_diff_args,
     git_common_dir,
     log_args,
+    mainline,
     range_base,
     range_branch,
     range_log,
@@ -268,10 +269,16 @@ def review_status(rng: str) -> dict:
 
 
 def pruned(store: Review, rng: str) -> str:
-    """Drop what landed in the range's base, and say what went."""
+    """Drop what landed in the range's base, and say what went. Landed
+    means on the mainline too: a stacked review's base is a branch still
+    in review, whose threads must stay."""
     keep = {c.subject for c in parse_diff(run_git("log", log_args(rng)))[1]}
     base = range_base(rng)
-    threads, approvals = store.prune(titles_in(base), keep)
+    line = mainline()
+    if line is None:
+        return ""
+    landed = titles_in(base) & titles_in(line)
+    threads, approvals = store.prune(landed, keep)
     if not threads and not approvals:
         return ""
     what = [

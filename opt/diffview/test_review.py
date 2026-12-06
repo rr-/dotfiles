@@ -1549,3 +1549,33 @@ def test_a_reply_counts_as_seen_only_once_drawn(tmp_path, monkeypatch) -> None:
     assert not store.comments[mine].get("seen")  # the user's own
     on_disk = (tmp_path / ".git/review.jsonl").read_text()
     assert '"seen"' in on_disk
+
+
+def test_a_stacked_review_keeps_the_threads_of_its_base(
+    tmp_path, monkeypatch
+) -> None:
+    # Opening pr/b's review on top of pr/a pruned a comment just left on
+    # pr/a's commit: everything in the base counted as landed.
+    from diffview.cli import pruned
+
+    def run(*args: str) -> None:
+        git(tmp_path, "-c", "commit.gpgsign=false", *args)
+
+    run("init", "-q", "-b", "main")
+    run("commit", "-q", "--allow-empty", "-m", "Base")
+    run("switch", "-qc", "pr/a")
+    run("commit", "-q", "--allow-empty", "-m", "Split the controller")
+    run("switch", "-qc", "pr/b")
+    run("commit", "-q", "--allow-empty", "-m", "Add the tables")
+    monkeypatch.chdir(tmp_path)
+    store = Review(tmp_path / ".git/review.jsonl")
+    kept = store.add(
+        "me", "not what i wanted", commit_title="Split the controller"
+    )
+    gone = store.add("me", "old", commit_title="Base")
+
+    said = pruned(store, "pr/a..pr/b")
+    ids = {c["id"] for c in store.threads()}
+    assert kept in ids  # pr/a is still in review
+    assert gone not in ids  # Base is on main: landed
+    assert said == "pruned 1 thread of commits already in pr/a"
