@@ -35,7 +35,7 @@ from .model import (
 )
 from .notes import NOTE_PROMPTS, Notes
 from .prompt import edit_line
-from .review import Review
+from .review import Review, now_iso
 from .rows import Quit, Row
 from .sources import TreeSource
 from .stores import StoreError
@@ -87,6 +87,7 @@ class App(Draw, Notes):
         self.unit = unit
         self.git_cmd = git_cmd
         self.review = review
+        self.on_screen: set[str] = set()  # comments drawn in the last frame
         self.hide_resolved = False
         self.prompt_target: tuple | None = None
         self.last_click, self.last_time = -1, 0.0
@@ -1301,6 +1302,24 @@ class App(Draw, Notes):
                 if self.watcher is not None:
                     self.watcher.stop()
 
+    def mark_seen(self) -> None:
+        """Marks the others' comments just drawn on screen as seen, once
+        each: an agent's reply counts as read only when it was shown."""
+        shown, self.on_screen = self.on_screen, set()
+        if self.review is None:
+            return
+        fresh = [
+            cid
+            for cid in sorted(shown)
+            if (c := self.review.comments.get(cid))
+            and c.get("author") != "me"
+            and not c.get("seen")
+        ]
+        if fresh:
+            stamp = now_iso()
+            for cid in fresh:
+                self.review.update(cid, seen=stamp)
+
     def loop(self) -> None:
         drawn = 0.0
         while True:
@@ -1312,6 +1331,10 @@ class App(Draw, Notes):
             if not self.term.pending() or now - drawn > DRAW_EVERY:
                 self.draw()
                 drawn = now
+                try:
+                    self.mark_seen()
+                except StoreError as ex:
+                    self.show_alert("the review store failed", str(ex))
             key = self.term.read_key()
             if key is None:
                 self.dirty = True  # a resize, or the source or watcher woke us

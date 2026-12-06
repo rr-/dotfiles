@@ -1517,3 +1517,35 @@ def test_without_a_process_it_closes_here() -> None:
     store.backend.close.assert_called_once_with(
         {"pid": 1, "range": "a..b", "x": 1}
     )
+
+
+def test_a_reply_counts_as_seen_only_once_drawn(tmp_path, monkeypatch) -> None:
+    # Opening a review marked every reply read; only one drawn on screen is.
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "commit.gpgsign", "false")
+    (tmp_path / "a.txt").write_text("\n".join(BODY) + "\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "Base")
+    git(tmp_path, "switch", "-qc", "topic")
+    lines = BODY[:10] + ["new one", "new two"] + BODY[10:]
+    (tmp_path / "a.txt").write_text("\n".join(lines) + "\n")
+    git(tmp_path, "commit", "-qam", "Add two lines")
+    monkeypatch.chdir(tmp_path)
+    store = Review(tmp_path / ".git/review.jsonl")
+    root = store.add("me", "why?", commit_title="Add two lines")
+    reply = store.add("claude", "because", reply_to=root)
+    mine = store.add("me", "ok", reply_to=root)
+    args = log_args("main..topic")
+    app = App(args, run_git("log", args), store, "log")
+    app.term = FakeTerm()
+
+    app.mark_seen()  # opened, nothing drawn yet
+    assert not store.comments[reply].get("seen")
+
+    app.dirty = True
+    app.draw()
+    app.mark_seen()
+    assert store.comments[reply].get("seen")
+    assert not store.comments[mine].get("seen")  # the user's own
+    on_disk = (tmp_path / ".git/review.jsonl").read_text()
+    assert '"seen"' in on_disk

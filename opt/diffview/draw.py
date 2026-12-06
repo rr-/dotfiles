@@ -450,7 +450,10 @@ class Draw:
         for i in range(self.top, self.top + self.view_h):
             buf = LineBuf(width)
             if i <= hi:
-                self.draw_row(buf, self.rows[i], i == self.cur)
+                row = self.rows[i]
+                self.draw_row(buf, row, i == self.cur)
+                if row.kind == "note" and row.note:
+                    self.on_screen.add(row.note)
             buf.fill(PLAIN)
             lines.append(buf.render())
         return lines
