@@ -43,7 +43,7 @@ class Choice:
 
     def line(self) -> str:
         """merge: merge it (run), or why it can't."""
-        arg = f" @{self.arg}" if self.arg else ""
+        arg = f" {self.arg}" if self.arg else ""
         said = f"{self.verb}{arg}: {self.action.what} ({self.action.executor})"
         return said + (
             f" — unavailable: {self.unavailable}" if self.unavailable else ""

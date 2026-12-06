@@ -111,6 +111,26 @@ def suggest_reviewers(store: Store, row: sqlite3.Row) -> list[str]:
 # Actions
 
 
+def review_app(remote: dict[str, Any]) -> str:
+    """The manual job that starts the MR's review app, "" when none waits."""
+    jobs = remote.get("manual_jobs") or []
+    if "start-review-app" in jobs:
+        return "start-review-app"
+    return next((j for j in jobs if j.startswith("start-review-app")), "")
+
+
+def actions(row: sqlite3.Row, state: states.State) -> list[states.Action]:
+    """Beyond the core table: start the review app QA verifies on, when
+    the user's own MR waits on its manual job."""
+    if row["kind"] != "mr" or not rem.is_remote(row):
+        return []
+    remote = rem.remote_of(row)
+    job = review_app(remote)
+    if not job or not mine(remote) or row["state"] not in ("open", "draft"):
+        return []
+    return [states.Action("review app", "run", "start the review app", f"play:{job}")]
+
+
 @dataclass(frozen=True)
 class WorkAction:
     id: str
@@ -166,9 +186,7 @@ def mr_actions(store: Store, row: sqlite3.Row) -> list[WorkAction]:
         add(f"pipeline:{run}", "check_pipeline", "Check failed pipeline")
     jobs = remote.get("manual_jobs")
     if jobs is not None:
-        app = next((j for j in jobs if j == "start-review-app"), None) or next(
-            (j for j in jobs if j.startswith("start-review-app")), None
-        )
+        app = review_app(remote)
         for name in jobs:
             if name.startswith("stop-") or (
                 name.startswith("start-review-app") and name != app

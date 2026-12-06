@@ -647,7 +647,7 @@ class App:
             if ticket and not project.startswith("@")
             else ticket or project
         )
-        arg = f" @{choice.arg}" if getattr(choice, "arg", "") else ""
+        arg = f" {choice.arg}" if getattr(choice, "arg", "") else ""
         self.confirming = choice
         self.message = (
             f"{choice.verb}{arg} {place}: {choice.action.what}? y does it,"

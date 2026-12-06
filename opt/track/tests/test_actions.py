@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from rich.console import Console
+from test_remote import mr as nh_mr
 
 from support import seed
 from track import actions, changes, config, messages
@@ -348,3 +349,39 @@ def test_a_tab_row_shows_its_verb(store) -> None:
     console = Console(file=io.StringIO(), color_system=None, width=100)
     console.print(task_table([shown]))
     assert console.file.getvalue().splitlines()[0].rstrip().endswith("answer")
+
+
+def test_nordhealth_starts_the_review_app(store) -> None:
+    nh = config.parse(
+        {
+            "identity": {"nordhealth": {"rules": "nordhealth"}},
+            "connector": {
+                "nh-gitlab": {
+                    "identity": "nordhealth",
+                    "kind": "gitlab",
+                    "access": "write",
+                }
+            },
+        }
+    )
+    jobs = ["start-review-app", "deploy"]
+    found = nh_mr(pipeline="manual", pipeline_id=8, project_id=5, manual_jobs=jobs)
+    rem.write(store, nh, nh.connectors["nh-gitlab"], found)
+    row = rem.by_key(store, "nh-gitlab", "group/repo!12")
+    choice = next(c for c in actions.of_item(store, nh, row) if c.verb == "review app")
+    assert choice.ready and choice.arg == "start-review-app"
+    fake = Fake(
+        {
+            ("GET", "https://gitlab.com/api/v4/projects/5/pipelines/8/jobs"): [
+                {"id": 31, "name": "start-review-app", "status": "manual"}
+            ]
+        }
+    )
+    said = actions.run(
+        store, nh, choice, adapter=lambda c: gitlab.Adapter(c, "t", request=fake)
+    )
+    assert said == "repo!12: start-review-app started"
+    assert fake.calls[-1][:2] == (
+        "POST",
+        "https://gitlab.com/api/v4/projects/5/jobs/31/play",
+    )

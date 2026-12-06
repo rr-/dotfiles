@@ -372,3 +372,19 @@ class Adapter:
         if users[0]["id"] not in ids:
             self.http.call("PUT", path, body={"reviewer_ids": [*ids, users[0]["id"]]})
         return f"@{arg} asked to review"
+
+    def play(self, key: str, remote: dict[str, Any], arg: str = "") -> str:
+        """Starts the manual job named arg in the MR's newest pipeline."""
+        pipeline, project = remote.get("pipeline_id"), remote.get("project_id")
+        if not pipeline or not project:
+            raise TrackError(f"{key}: no pipeline")
+        jobs = self.pages(f"/projects/{project}/pipelines/{pipeline}/jobs")
+        found = [
+            j for j in jobs if j.get("name") == arg and j.get("status") == "manual"
+        ]
+        if not found:
+            raise TrackError(f"{key}: no manual job {arg}")
+        self.http.post(
+            f"{self.api}/projects/{project}/jobs/{found[0]['id']}/play", None
+        )
+        return f"{arg} started"
