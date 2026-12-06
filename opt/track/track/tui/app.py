@@ -19,7 +19,7 @@ from ..decisions import Decision, ordered
 from ..sessions import Strip
 from ..tabs import Tab
 from .help import HELP, LEGEND
-from .model import Folds, NowLine, Prefix, Snapshot, View, fold
+from .model import Folds, NowLine, Prefix, Snapshot, View, fold, hop
 from .render import (
     Styles,
     decisions_screen,
@@ -1107,6 +1107,13 @@ class App:
             self.chosen = min((count or 1) - 1, last)
         elif key in ("G", "end"):
             self.chosen = min(count - 1, last) if count else last
+        elif key in ("]r", "[r"):
+            marked = [i for i, ln in enumerate(self.now_lines) if ln.review]
+            found = hop(marked, self.chosen, key == "]r", count or 1)
+            if found is None:
+                self.message = "nothing ready for your review"
+            else:
+                self.chosen = found
         elif key in ("enter", "l", "right", " "):
             line, chosen = self.chosen_now(), self.chosen_project()
             try:

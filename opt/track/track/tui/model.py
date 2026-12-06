@@ -172,7 +172,7 @@ class Prefix:
         if not self.pending and key.isdigit() and (self.count or key != "0"):
             self.count += key
             return None
-        if not self.pending and key in ("g", "z"):
+        if not self.pending and key in ("g", "z", "[", "]"):
             self.pending = key
             return None
         count = int(self.count) if self.count else None
@@ -182,6 +182,24 @@ class Prefix:
 
 
 FINISHED = ("done", "none")
+
+
+def hop(marked: list[int], at: int, forward: bool, count: int) -> int | None:
+    """The count-th marked index after at (before it, going back), wrapping
+    round the ends; None when nothing is marked."""
+    if not marked:
+        return None
+    if forward:
+        after = [i for i in marked if i > at] + [i for i in marked if i <= at]
+    else:
+        after = [i for i in reversed(marked) if i < at]
+        after += [i for i in reversed(marked) if i >= at]
+    return after[(count - 1) % len(after)]
+
+
+def reviewable(ticket: Ticket) -> bool:
+    """Ready for the user's review (👁), as NOW counts it."""
+    return ticket.whose is not None and ticket.whose.review
 
 
 def step(visible: list[Ticket], index: int, by: int) -> str:
@@ -343,6 +361,13 @@ class View:
             self.selected = step(visible, 0, (count or 1) - 1)
         elif key in ("G", "end") and visible:
             self.selected = step(visible, 0, count - 1 if count else len(visible))
+        elif key in ("]r", "[r"):
+            tickets = self.snapshot.tickets
+            at = next((i for i, t in enumerate(tickets) if t.id == self.selected), -1)
+            marked = [i for i, t in enumerate(tickets) if reviewable(t)]
+            found = hop(marked, at, key == "]r", count or 1)
+            if found is not None:
+                self.reveal(tickets[found].id)
         elif key in ("zt", "zz", "zb") and visible:
             above = {"zt": 0, "zz": (self.height - 1) // 2, "zb": self.height - 1}
             self.top = max(0, index - above[key])

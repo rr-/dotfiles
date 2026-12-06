@@ -269,3 +269,18 @@ def test_a_count_moves_rather_than_switching_tabs() -> None:
     for key in "2j":
         app.key(key)
     assert (app.tab_at, app.chosen) == (0, 1)
+
+
+def test_bracket_r_on_now_skips_to_the_next_review() -> None:
+    app = app_with()
+    app.all_now = app.now_lines = [
+        NowLine("🔴", "p", "p", "x", "red", "1h", True),
+        NowLine("👁", "p", "p", "y", "look", "1h", True, review=True),
+        NowLine("🔴", "p", "p", "z", "red", "1h", True),
+        NowLine("👁", "p", "p", "w", "look", "1h", True, review=True),
+    ]
+    app.now = lambda _: app.now_lines
+    for keys, chosen in (("]r", 1), ("]r", 3), ("]r", 1), ("[r", 3), ("[r", 1)):
+        for key in keys:
+            app.key(key)
+        assert app.chosen == chosen, keys

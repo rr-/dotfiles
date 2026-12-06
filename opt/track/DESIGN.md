@@ -510,6 +510,7 @@ hooks, which run inside each agent's process.
 | `d` then `y` | delete a ticket with its leaves and notes |
 | `b U B u` | bury, unbury, show buried, undo the last |
 | `e E` | edit the ticket's notes / the project's plan in `$EDITOR` |
+| `]r [r` | next / previous row ready for your review (👁), unfolding what hides it |
 | `R` | git review the item's range (from its review handoff) |
 | `?` | decisions, those waiting on the user first; `c` replies |
 | `c` | write a message on any item for its agent |

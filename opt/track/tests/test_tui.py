@@ -1090,3 +1090,33 @@ def test_a_dim_group_saved_open_still_starts_folded(tmp_path) -> None:
     again = View(found)
     Folds(tmp_path / "tui.json").restore("demo", again)
     assert again.collapsed == {"g"}
+
+
+def test_bracket_r_jumps_between_reviews_unfolding_them() -> None:
+    from track.state import State, Word
+
+    review = State(Word.USER, "review")
+    tickets = [
+        ticket("a"),
+        ticket("g", leaf=False),
+        dataclasses.replace(ticket("g1", "g", 1), whose=review),
+        ticket("b"),
+        dataclasses.replace(ticket("c"), whose=review),
+    ]
+    view = View(Snapshot("p", tickets, 0, 5), selected="a", collapsed={"g"})
+    for key in "]r":
+        view.key(key)
+    assert view.selected == "g1"
+    assert "g" not in view.collapsed
+    for key in "]r":
+        view.key(key)
+    assert view.selected == "c"
+    for key in "]r":
+        view.key(key)
+    assert view.selected == "g1"  # wraps round
+    for key in "[r":
+        view.key(key)
+    assert view.selected == "c"
+    for key in "2]r":
+        view.key(key)
+    assert view.selected == "c"

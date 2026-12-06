@@ -82,6 +82,8 @@ plan
   u                undo the last bury or unbury (again for the one
                    before)
   e E              edit the ticket's notes / the project's plan
+  ]r [r            next / previous row ready for your review (👁),
+                   unfolding what hides it; wraps round
   R                git review the item's range (from its review
                    handoff); comments send it back to the agent,
                    approving every commit lands it
