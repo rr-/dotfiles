@@ -16,7 +16,14 @@ from pathlib import Path
 from pygments.token import Generic, Keyword, String, Token
 
 from diffview.app import App
-from diffview.cli import branch_list, branch_review, open_review, review_list
+from diffview.cli import (
+    branch_list,
+    branch_review,
+    open_review,
+    review_list,
+    review_main,
+    review_status,
+)
 from diffview.finder import rank
 from diffview.gitio import branch_diff_args, log_args, run_git
 from diffview.highlight import Highlighter, markdown_lines, wrap_tokens
@@ -1267,9 +1274,37 @@ elif op == "drop":
 elif op == "watch":
     if os.environ.get("FAKE_STORE_WATCH"):
         print(data)
+elif op in ("open", "close") and not os.environ.get("FAKE_STORE_OLD"):
+    with (home / "calls.jsonl").open("a") as log:
+        log.write(json.dumps(["did-" + op, json.loads(sys.stdin.read())]) + "\\n")
 else:
     sys.exit("unknown op " + op)
 """
+
+
+class StatusTests(RepoTest):
+    def test_covered_needs_every_commit_approved_at_its_diff(self) -> None:
+        self.assertFalse(review_status("main..topic")["covered"])
+        files, commits = self.diff()
+        s = Session(self.store, files, commits)
+        self.store.approve("Add two lines", True, digests=s.digests(0))
+        status = review_status("main..topic")
+        self.assertTrue(status["covered"])
+        self.assertEqual(status["branch"], "topic")
+        self.assertEqual(status["commits"][0]["verdict"], "approved")
+        # The same title with another diff is not what was approved.
+        self.write("a.txt", BODY[:10] + ["new one", "changed"] + BODY[10:])
+        git(self.repo, "commit", "-q", "--amend", "-am", "Add two lines")
+        status = review_status("main..topic")
+        self.assertFalse(status["covered"])
+        self.assertEqual(status["commits"][0]["verdict"], "")
+
+    def test_list_json_prints_the_status(self) -> None:
+        with unittest.mock.patch("builtins.print") as out:
+            review_main(["list", "--json", "main..topic"])
+        printed = json.loads(out.call_args.args[0])
+        self.assertEqual(printed["range"], "main..topic")
+        self.assertFalse(printed["covered"])
 
 
 class CommandStoreTests(RepoTest):
@@ -1325,6 +1360,38 @@ class CommandStoreTests(RepoTest):
         self.assertEqual(
             open_review().path, (self.repo / ".git/review.jsonl").resolve()
         )
+
+    def run_review(self) -> None:
+        """git review main..topic, quitting at once."""
+        with (
+            unittest.mock.patch("sys.stdout.isatty", return_value=True),
+            unittest.mock.patch("diffview.cli.App.run"),
+        ):
+            review_main(["main..topic"])
+
+    def test_a_review_opens_and_closes_with_its_verdicts(self) -> None:
+        git(self.repo, "config", "review.store", self.command)
+        self.store = open_review("topic")
+        self.store.approve("Add two lines", True)
+        self.run_review()
+        said = {op: body for op, body in self.calls() if op.startswith("did-")}
+        self.assertEqual(said["did-open"]["range"], "main..topic")
+        self.assertEqual(said["did-open"]["pid"], os.getpid())
+        closed = said["did-close"]
+        self.assertEqual(closed["pid"], os.getpid())
+        self.assertEqual(closed["branch"], "topic")
+        self.assertTrue(closed["covered"])
+        self.assertEqual(
+            [(c["title"], c["verdict"]) for c in closed["commits"]],
+            [("Add two lines", "approved")],
+        )
+
+    def test_a_store_without_open_still_reviews(self) -> None:
+        git(self.repo, "config", "review.store", self.command)
+        os.environ["FAKE_STORE_OLD"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_STORE_OLD", None)
+        self.run_review()
+        self.assertNotIn("close", [op for op, _ in self.calls()])
 
     def test_prune_drops_through_the_command(self) -> None:
         self.store = Review(CommandBackend(self.command, {"branch": None}))

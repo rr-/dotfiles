@@ -1,6 +1,8 @@
 """The git-diff-view and git-review commands."""
 
 import functools
+import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable
@@ -73,7 +75,7 @@ def main() -> None:
 
 REVIEW_USAGE = """\
 usage: git review [<range>]          review commits in the viewer
-       git review list [<range>] [--all]
+       git review list [<range>] [--all | --json]
                                      print where the review stands
        git review prune [<range>]    drop what already landed
        git review branch [--list] [<range>]
@@ -90,6 +92,9 @@ usage: git review [<range>]          review commits in the viewer
 
 list prints a line per commit, with its approval and open threads, and
 then each open thread (every thread with --all) with where it sits now.
+With --json it prints one object: the range, its branch, each commit's
+sha, title, verdict and open threads, and covered, true when every
+commit is approved at its diff as it is now.
 
 tree shows every file of <rev>, limited to the paths given, whole. Its
 comments belong to the paths, not the revision: review the tree at a
@@ -118,10 +123,15 @@ def review_main(argv: list[str]) -> None:
     if argv[:1] == ["list"]:
         args = argv[1:]
         show_all = "--all" in args
-        rest = [a for a in args if a != "--all"]
+        as_json = "--json" in args
+        rest = [a for a in args if a not in ("--all", "--json")]
         if len(rest) > 1 or any(a.startswith("-") for a in rest):
             raise SystemExit(REVIEW_USAGE)
-        print(review_list(review_range(rest[0] if rest else None), show_all))
+        rng = review_range(rest[0] if rest else None)
+        if as_json:
+            print(json.dumps(review_status(rng), ensure_ascii=False))
+            return
+        print(review_list(rng, show_all))
         return
     if argv[:1] == ["tree"]:
         args = argv[1:]
@@ -186,7 +196,48 @@ def review_main(argv: list[str]) -> None:
     if not app.files:
         print(f"no changes in {rng}")
         return
-    app.run()
+    opened = {"pid": os.getpid(), "range": rng}
+    try:
+        store.backend.open(opened)
+    except StoreError as ex:
+        opened = {}
+        app.flash(str(ex), "text.faint")
+    try:
+        app.run()
+    finally:
+        if opened:
+            close_review(store, opened)
+
+
+def close_review(store: Review, opened: dict) -> None:
+    """Tells the store the review is over, and what it left."""
+    try:
+        store.backend.close({**opened, **review_status(opened["range"])})
+    except StoreError as ex:
+        print(f"git review: {ex}", file=sys.stderr)
+
+
+def review_status(rng: str) -> dict:
+    """Each commit of the range with its verdict, by Session.verdict."""
+    store = open_review(range_branch(rng))
+    files, commits = parse_diff(run_git("log", log_args(rng)))
+    session = Session(store, files, commits)
+    out = [
+        {
+            "sha": commit.sha,
+            "title": commit.subject,
+            "verdict": session.verdict(ci),
+            "open": session.open_threads.get(ci, 0),
+        }
+        for ci, commit in enumerate(commits)
+    ]
+    covered = bool(out) and all(c["verdict"] == "approved" for c in out)
+    return {
+        "range": rng,
+        "branch": store.branch,
+        "covered": covered,
+        "commits": out,
+    }
 
 
 def pruned(store: Review, rng: str) -> str:

@@ -31,6 +31,14 @@ review.jsonl exactly, so a store is that file behind a command:
     watch    optional: print paths, one per line, that change whenever
              the records do; the viewer watches those in place of
              polling version. Print nothing, or fail, to be polled.
+    open     optional: read {"pid": ..., "range": "base..branch"} from
+             stdin; git review <range> started on it (git review branch,
+             tree and the plain viewer never open)
+    close    optional: read what the review left when it quit, from
+             stdin: {"pid", "range", "branch", "covered", "commits":
+             [{"sha", "title", "verdict", "open"}, ...]}, as git review
+             list --json prints it, verdict by git review's own rule.
+             A store that fails open or close is still a store.
 
 An exit status other than 0 is a failure; what the command printed on
 stderr is shown. Records it does not understand it keeps as they are.
@@ -61,6 +69,8 @@ class Backend(Protocol):
         self, ids: set[str], titles: set[str], seen: str | None
     ) -> bool: ...
     def watch_paths(self) -> list[Path]: ...
+    def open(self, info: dict) -> None: ...
+    def close(self, info: dict) -> None: ...
 
 
 def file_version(path: Path) -> str | None:
@@ -91,6 +101,12 @@ class JsonlBackend:
 
     def watch_paths(self) -> list[Path]:
         return [self.path]
+
+    def open(self, info: dict) -> None:
+        pass  # a file has nobody to tell
+
+    def close(self, info: dict) -> None:
+        pass
 
     def drop(self, ids: set[str], titles: set[str], seen: str | None) -> bool:
         """Writes the file anew without them and renames it over the old
@@ -164,6 +180,12 @@ class CommandBackend:
         except StoreError:
             return []
         return [Path(line) for line in out.splitlines() if line.strip()]
+
+    def open(self, info: dict) -> None:
+        self.run("open", json.dumps(info, ensure_ascii=False))
+
+    def close(self, info: dict) -> None:
+        self.run("close", json.dumps(info, ensure_ascii=False))
 
     def drop(self, ids: set[str], titles: set[str], seen: str | None) -> bool:
         body = {"ids": sorted(ids), "titles": sorted(titles)}
