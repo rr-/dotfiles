@@ -1362,10 +1362,14 @@ class CommandStoreTests(RepoTest):
         )
 
     def run_review(self) -> None:
-        """git review main..topic, quitting at once."""
+        """git review main..topic, quitting at once; the close runs here,
+        not in its detached process, so the test sees it."""
         with (
             unittest.mock.patch("sys.stdout.isatty", return_value=True),
             unittest.mock.patch("diffview.cli.App.run"),
+            unittest.mock.patch(
+                "diffview.cli.spawn_close", side_effect=OSError
+            ),
         ):
             review_main(["main..topic"])
 
@@ -1482,3 +1486,36 @@ class MarkdownTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloseTests(unittest.TestCase):
+    def test_quitting_hands_the_close_to_a_detached_process(self) -> None:
+        # Closing in the foreground held the terminal on a half-restored
+        # screen while the range and the store were read.
+        from diffview import cli
+
+        store = unittest.mock.Mock()
+        with unittest.mock.patch.object(cli.subprocess, "Popen") as popen:
+            cli.close_review(store, {"pid": 1, "range": "a..b"})
+        store.backend.close.assert_not_called()
+        args, kwargs = popen.call_args
+        self.assertIn("finish_review", args[0][2])
+        self.assertEqual(json.loads(args[0][3]), {"pid": 1, "range": "a..b"})
+        self.assertTrue(kwargs["start_new_session"])
+
+    def test_without_a_process_it_closes_here(self) -> None:
+        from diffview import cli
+
+        store = unittest.mock.Mock()
+        with (
+            unittest.mock.patch.object(
+                cli, "spawn_close", side_effect=OSError
+            ),
+            unittest.mock.patch.object(
+                cli, "review_status", return_value={"x": 1}
+            ),
+        ):
+            cli.close_review(store, {"pid": 1, "range": "a..b"})
+        store.backend.close.assert_called_once_with(
+            {"pid": 1, "range": "a..b", "x": 1}
+        )

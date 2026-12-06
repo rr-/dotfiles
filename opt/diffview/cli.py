@@ -210,7 +210,34 @@ def review_main(argv: list[str]) -> None:
 
 
 def close_review(store: Review, opened: dict) -> None:
-    """Tells the store the review is over, and what it left."""
+    """Tells the store the review is over, and what it left, from a
+    detached process: reading the range and the store takes a moment, and
+    quitting should not wait on it. Without one, here."""
+    try:
+        spawn_close(opened)
+    except OSError:
+        finish_review(opened, store)
+
+
+def spawn_close(opened: dict) -> None:
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import json, sys; from diffview.cli import finish_review;"
+            " finish_review(json.loads(sys.argv[1]))",
+            json.dumps(opened),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def finish_review(opened: dict, store: Review | None = None) -> None:
+    """The close itself: the range's verdicts to the store."""
+    store = store or open_review(range_branch(opened["range"]))
     try:
         store.backend.close({**opened, **review_status(opened["range"])})
     except StoreError as ex:
