@@ -483,16 +483,26 @@ class SqliteStore:
         self, path: str | None = None, identity: str | None = None
     ) -> str | None:
         """The project whose repos hold path (default: the working folder)."""
+        found = self.projects_here(path, identity)
+        return found[0] if found else None
+
+    def projects_here(
+        self, path: str | None = None, identity: str | None = None
+    ) -> list[str]:
+        """Every project whose repos hold path, the closest repo first:
+        several projects can list one repository."""
         here = Path(path or os.getcwd()).resolve()
-        best: tuple[int, str] | None = None
+        found: list[tuple[int, str]] = []
         for name in self.projects(identity):
-            for line in self.repos(name):
-                repo = Path(os.path.expanduser(line)).resolve()
-                if here == repo or repo in here.parents:
-                    depth = len(repo.parts)
-                    if best is None or depth > best[0]:
-                        best = (depth, name)
-        return best[1] if best else None
+            depths = [
+                len(repo.parts)
+                for line in self.repos(name)
+                if here == (repo := Path(os.path.expanduser(line)).resolve())
+                or repo in here.parents
+            ]
+            if depths:
+                found.append((max(depths), name))
+        return [name for _, name in sorted(found, key=lambda f: -f[0])]
 
     def create(
         self,

@@ -576,10 +576,13 @@ verdict alone rides along.
 
 **Open and close.** A `git review <range>` session calls the store's
 `open` and `close`. track records `review_opened {pid, range}` and
-`review_closed {range, comments, verdicts}` on the branch's item. While
-open, the row shows it. If git review dies without closing, the next
-sync or `react` finds the dead pid and closes it from `git review list
---json`. Only a track store hears open and close.
+`review_closed {range, comments, verdicts}` on the leaf ticket whose
+review handoff named that range, else on the branch's item. Both are
+looked up in every project that lists the repository, since several
+can share one. While open, the row shows it. If git review dies
+without closing, the next sync or `react` finds the dead pid and
+closes it from `git review list --json`; a review closes once, however
+many closers race. Only a track store hears open and close.
 
 **Covered** means every commit of the range is approved by git review's
 own rule: a commit approval whose per-file diff hashes still match, or

@@ -703,3 +703,69 @@ def test_a_dead_review_on_a_group_closes_on_its_ranged_leaf(store, tmp_path) -> 
     assert said and "error" not in said[0]
     row = store.load("demo").row("c")
     assert (row["status"], row.get("reason")) == ("agent", "land")
+
+
+SHARED = """# two
+
+| id | parent | item | size | status |
+|----|--------|------|------|--------|
+| t  |        | T    | M    | wip    |
+"""
+
+
+def shared_repo(store, tmp_path):  # type: ignore[no-untyped-def]
+    """Projects one and two list one repository; the review is of two's."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    seed(store, "one", PLAN.replace("# demo", "# one"), repos=[str(repo)])
+    seed(store, "two", SHARED, repos=[str(repo)])
+    assert store.project_here(str(repo)) == "one"
+    ctx = json.dumps(
+        {"git_dir": str(repo / ".git"), "worktree": str(repo), "branch": "pr/t"}
+    )
+
+    def call(op: str, body: dict) -> None:
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(body))),
+            redirect_stdout(io.StringIO()),
+        ):
+            reviews.store_main([op, ctx], store)
+
+    return call
+
+
+def test_a_review_reaches_a_ticket_of_another_project_on_the_repo(
+    store, tmp_path
+) -> None:
+    # th04-text-weight: opentouhou resolves to oth-refactors, so the
+    # review of th04's range found no ticket and the approval went nowhere.
+    call = shared_repo(store, tmp_path)
+    changes.handoff(
+        store, store.load("two"), "t", "done", next="review", range="main..pr/t"
+    )
+    call("open", {"pid": 4242, "range": "main..pr/t"})
+    call("close", {"pid": 4242, "range": "main..pr/t", **COVERED})
+    row = store.load("two").row("t")
+    assert (row["status"], row.get("reason")) == ("agent", "land")
+
+
+def test_a_branch_names_a_ticket_of_another_project_on_the_repo(
+    store, tmp_path
+) -> None:
+    call = shared_repo(store, tmp_path)
+    call("open", {"pid": 4242, "range": "main..pr/t"})
+    assert store.events(store.item_id("two", "t"), ("review_opened",))
+
+
+def test_a_review_closes_once(store, tmp_path) -> None:
+    # The quit and a reap closed one review twice, 0.1 s apart.
+    call = shared_repo(store, tmp_path)
+    call("open", {"pid": 4242, "range": "main..pr/t"})
+    (opened,) = reviews.still_open(store)
+    reviews.close(store, opened, COVERED)
+    assert reviews.close(store, opened, COVERED) == ""
+    closes = store.db.execute(
+        "SELECT count(*) FROM events WHERE kind = 'review_closed'"
+    ).fetchone()[0]
+    assert closes == 1

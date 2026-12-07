@@ -96,13 +96,14 @@ class Context:
 
 
 def item_for(store: Store, worktree: str, branch: str) -> int | None:
-    """The item a branch of the repository at worktree belongs to."""
-    project = store.project_here(worktree)
-    if project is None:
-        return None
+    """The item a branch of the repository at worktree belongs to, in
+    any project that lists the repository."""
     name = branch or current_branch(worktree)
-    ticket = ticket_for_branch(store, project, name)
-    return store.item_id(project, ticket) if ticket else None
+    for project in store.projects_here(worktree):
+        ticket = ticket_for_branch(store, project, name)
+        if ticket:
+            return store.item_id(project, ticket)
+    return None
 
 
 def touch(store: Store) -> None:
@@ -447,19 +448,22 @@ def item_repo(store: Store, item: int) -> list[str]:
 BUNDLED = ("id", "text", "path", "line", "line_text", "commit_title", "reply_to")
 
 
-def by_range(store: Store, project: str, rng: str) -> int | None:
+def by_range(store: Store, projects: str | list[str], rng: str) -> int | None:
     """The leaf ticket whose latest review handoff names this range: the
-    one under review, whatever ticket the branch's name matches."""
-    if not rng:
+    one under review, whatever ticket the branch's name matches. projects
+    are those that list the repository: one repository can serve several."""
+    names = [projects] if isinstance(projects, str) else list(projects)
+    if not rng or not names:
         return None
     found = store.db.execute(
         "SELECT e.item FROM events e JOIN items i ON i.id = e.item"
         " WHERE e.kind = 'handoff' AND json_extract(e.payload, '$.range') = ?"
-        " AND i.project = ? AND i.kind = 'ticket' AND i.deleted IS NULL"
+        f" AND i.project IN ({','.join('?' * len(names))})"
+        " AND i.kind = 'ticket' AND i.deleted IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent = i.id"
         "  AND c.deleted IS NULL)"
         " ORDER BY e.id DESC LIMIT 1",
-        (rng, project),
+        (rng, *names),
     ).fetchone()
     return found["item"] if found else None
 
@@ -468,8 +472,7 @@ def opened(store: Store, ctx: Context, info: dict) -> None:
     """git review <range> started: review_opened on the ticket handed off
     for review with that range, else on the branch's item."""
     rng = str(info.get("range") or "")
-    project = store.project_here(ctx.worktree)
-    item = by_range(store, project, rng) if project else None
+    item = by_range(store, store.projects_here(ctx.worktree), rng)
     if item is None and ctx.branch:
         item = item_for(store, ctx.worktree, ctx.branch)
     payload = {
@@ -640,6 +643,13 @@ def close(store: Store, opened_row: sqlite3.Row, status: dict) -> str:
     }
     actor = store.actor
     with store.atomic():
+        if store.db.execute(
+            "SELECT 1 FROM events WHERE kind = 'review_closed'"
+            " AND json_extract(payload, '$.opened') = ?",
+            (opened_row["id"],),
+        ).fetchone():
+            # Another closer (the quit and a reap) got there first.
+            return ""
         if move and plan is not None:
             # The review moved it, not a hand on the state: the news is the
             # review_closed line, not a state line besides.
