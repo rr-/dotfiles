@@ -75,6 +75,18 @@ j() {
 }
 # OldCastle fansub tools, run in the current directory: oc mux 05
 alias oc='just -f ~/work/oc/tools/justfile'
+# bubblesub2 from its checkout, at its locked versions, plus the pinned
+# requirements of each plugin in its config: bsub en-05.ass
+bsub() {
+    local requirements
+    local -a plugin_requirements
+    for requirements in ~/.config/bubblesub2/plugins/*/requirements.txt(N); do
+        plugin_requirements+=(--with-requirements "$requirements")
+    done
+    PYTHONPATH=~/work/priv/bubblesub2 uv run --quiet --frozen \
+        --project ~/work/priv/bubblesub2 --extra qt --extra spell \
+        "${plugin_requirements[@]}" python -m bubblesub2_qt "$@"
+}
 alias rg='rg -.'
 
 kill-defunct() {
