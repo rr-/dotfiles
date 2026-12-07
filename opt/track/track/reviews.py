@@ -447,9 +447,31 @@ def item_repo(store: Store, item: int) -> list[str]:
 BUNDLED = ("id", "text", "path", "line", "line_text", "commit_title", "reply_to")
 
 
+def by_range(store: Store, project: str, rng: str) -> int | None:
+    """The leaf ticket whose latest review handoff names this range: the
+    one under review, whatever ticket the branch's name matches."""
+    if not rng:
+        return None
+    found = store.db.execute(
+        "SELECT e.item FROM events e JOIN items i ON i.id = e.item"
+        " WHERE e.kind = 'handoff' AND json_extract(e.payload, '$.range') = ?"
+        " AND i.project = ? AND i.kind = 'ticket' AND i.deleted IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent = i.id"
+        "  AND c.deleted IS NULL)"
+        " ORDER BY e.id DESC LIMIT 1",
+        (rng, project),
+    ).fetchone()
+    return found["item"] if found else None
+
+
 def opened(store: Store, ctx: Context, info: dict) -> None:
-    """git review <range> started: review_opened on the branch's item."""
-    item = item_for(store, ctx.worktree, ctx.branch) if ctx.branch else None
+    """git review <range> started: review_opened on the ticket handed off
+    for review with that range, else on the branch's item."""
+    rng = str(info.get("range") or "")
+    project = store.project_here(ctx.worktree)
+    item = by_range(store, project, rng) if project else None
+    if item is None and ctx.branch:
+        item = item_for(store, ctx.worktree, ctx.branch)
     payload = {
         "repo": ctx.repo,
         "worktree": ctx.worktree,
@@ -564,6 +586,16 @@ def close(store: Store, opened_row: sqlite3.Row, status: dict) -> str:
     approved = [v["title"] for v in verdicts if v["verdict"] == "approved"]
     covered = bool(status.get("covered")) and bool(commits)
     row = store.item(item) if item is not None else None
+    if (
+        row is not None
+        and store.db.execute(
+            "SELECT 1 FROM items WHERE parent = ? AND deleted IS NULL", (item,)
+        ).fetchone()
+    ):
+        # A group's state comes from its leaves: the review moves the leaf
+        # handed off with its range, or nothing.
+        item = by_range(store, row["project"], op.get("range", ""))
+        row = store.item(item) if item is not None else None
     local = row is not None and row["kind"] == "ticket" and row["source"] == "local"
     ticket = row["slug"] if local else ""
     plan = store.load(row["project"]) if ticket else None
@@ -616,7 +648,8 @@ def close(store: Store, opened_row: sqlite3.Row, status: dict) -> str:
                 changes.set_status(store, plan, ticket, *move)
             finally:
                 store.actor = actor
-        store.event(item, "review_closed", payload, actor="user")
+        where = item if item is not None else opened_row["item"]
+        store.event(where, "review_closed", payload, actor="user")
         if ticket:
             store.append_note(
                 row["project"], ticket, "review", f"review closed: {said}"

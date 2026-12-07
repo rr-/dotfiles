@@ -637,3 +637,69 @@ def test_approving_every_commit_settles_replies_before_it(store, tmp_path) -> No
     assert ticket_state(store, "a").reason != "read"
     reviews.append(store, ctx, {**REPLY, "id": "r2", "created": "2999-01-01T00:00:00Z"})
     assert ticket_state(store, "a").reason == "read"  # a reply after it counts
+
+
+GROUPED = """# demo
+
+| id | parent | item | size | status |
+|----|--------|------|------|--------|
+| g  |        | G    | L    | wip    |
+| c  | g      | C    | M    | wip    |
+"""
+
+
+def test_a_review_of_a_leaf_on_its_groups_branch_closes(store, tmp_path) -> None:
+    # pr/g names the group g, but the leaf c was handed off with the
+    # range: the review went to the group, whose state cannot move, and
+    # the whole close failed; nothing landed and nobody heard of it.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    seed(store, "demo", GROUPED, repos=[str(repo)])
+    changes.handoff(
+        store, store.load("demo"), "c", "done", next="review", range="pr/base..pr/g"
+    )
+    ctx = json.dumps(
+        {"git_dir": str(repo / ".git"), "worktree": str(repo), "branch": "pr/g"}
+    )
+
+    def call(op: str, body: dict) -> None:
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(body))),
+            redirect_stdout(io.StringIO()),
+        ):
+            reviews.store_main([op, ctx], store)
+
+    call("open", {"pid": 4242, "range": "pr/base..pr/g"})
+    (opened,) = store.events(store.item_id("demo", "c"), ("review_opened",))
+    call("close", {"pid": 4242, "range": "pr/base..pr/g", **COVERED})
+    row = store.load("demo").row("c")
+    assert (row["status"], row.get("reason")) == ("agent", "land")
+    assert store.events(store.item_id("demo", "c"), ("review_closed",))
+
+
+def test_a_dead_review_on_a_group_closes_on_its_ranged_leaf(store, tmp_path) -> None:
+    # The reviews already opened on the group close at the next sync.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    seed(store, "demo", GROUPED, repos=[str(repo)])
+    changes.handoff(
+        store, store.load("demo"), "c", "done", next="review", range="pr/base..pr/g"
+    )
+    group = store.item_id("demo", "g")
+    store.event(
+        group,
+        "review_opened",
+        {
+            "repo": str(repo),
+            "worktree": str(repo),
+            "branch": "pr/g",
+            "pid": 1,
+            "started": "x",
+            "range": "pr/base..pr/g",
+        },
+    )
+    said = reviews.reap(store, lister=lambda store, where, rng: COVERED)
+    assert said and "error" not in said[0]
+    row = store.load("demo").row("c")
+    assert (row["status"], row.get("reason")) == ("agent", "land")
