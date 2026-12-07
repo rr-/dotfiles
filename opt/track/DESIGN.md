@@ -482,9 +482,10 @@ every tab.
   in its tab.
 - **A project tab** shows the owner and progress in the header, and on
   the shown tab its owner's session (`🔵 kuu working 2m`).
-- **Focus.** `track NAME` opens NOW and that one tab, NOW counting only
-  what is in it; NAME is a project or a catch-all tab (`track
-  nordhealth`), and `--plain` prints its lines.
+- **Focus.** `track NAME...` opens NOW and those tabs, NOW counting
+  only what is in them; each NAME is a project or a catch-all tab
+  (`track oth-refactors th04`, `track nordhealth`), and `--plain`
+  prints each in turn. An unknown name fails before anything shows.
 - **A catch-all tab** (`nordhealth`) has one ruled heading per Linear
   project with its target date, red when overdue, in order of due date;
   tickets with no Linear project go under their team's heading; MRs with

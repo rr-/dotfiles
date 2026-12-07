@@ -458,12 +458,18 @@ def catch_identity(cfg: config.Config, name: str) -> str | None:
     return next((i for i in cfg.identities if tabs.catch_name(i) == name), None)
 
 
-def focused_tabs(found: list[tabs.Tab], focus: str | None) -> list[tabs.Tab]:
-    """Focus mode (track PROJECT, or a catch-all tab's name): NOW and that
-    tab, NOW counting only what is in it; every tab without a focus."""
-    if focus is None:
+def focus_set(focus: str | set[str] | None) -> set[str] | None:
+    return {focus} if isinstance(focus, str) else focus
+
+
+def focused_tabs(found: list[tabs.Tab], focus: str | set[str] | None) -> list[tabs.Tab]:
+    """Focus mode (track NAME..., each a project or a catch-all tab's
+    name): NOW and those tabs, NOW counting only what is in them; every
+    tab without a focus."""
+    names = focus_set(focus)
+    if not names:
         return found
-    kept = [t for t in found if t.kind != "now" and t.name == focus]
+    kept = [t for t in found if t.kind != "now" and t.name in names]
     now = dataclasses.replace(
         found[0],
         count=sum(t.count for t in kept),
@@ -473,10 +479,14 @@ def focused_tabs(found: list[tabs.Tab], focus: str | None) -> list[tabs.Tab]:
 
 
 def focused_lines(
-    store: Store, cfg: config.Config, lines: list[NowLine], focus: str | None
+    store: Store,
+    cfg: config.Config,
+    lines: list[NowLine],
+    focus: str | set[str] | None,
 ) -> list[NowLine]:
-    """NOW's lines in focus mode: only those of items in the focused tab."""
-    if focus is None:
+    """NOW's lines in focus mode: only those of items in the focused tabs."""
+    names = focus_set(focus)
+    if not names:
         return lines
     router = tabs.Router(store, cfg)
     kept = []
@@ -488,7 +498,7 @@ def focused_lines(
         else:
             row = rem.find(store, line.ticket)
             home = router.tab(row) if row is not None else ""
-        if home == focus:
+        if home in names:
             kept.append(line)
     return kept
 
@@ -500,28 +510,39 @@ def bury_row(store: Store, name: str, ticket: str, down: bool) -> str:
     return rem.bury(store, key) if down else rem.unbury(store, key)
 
 
+def focus_of(store: Store, cfg: config.Config, names: list[str]) -> set[str]:
+    """The tabs that track NAME... focuses: a project's top-level tab, or
+    the catch-all tab of that name. Fails on a name that is neither."""
+    found = set()
+    for name in names:
+        if name not in store.projects() and catch_identity(cfg, name) is not None:
+            found.add(name)
+        else:
+            store.load(name)
+            found.add(tabs.top_of(store, cfg, name))
+    return found
+
+
 def live_view(
-    store: Store, project: str | None, refresh: float, buried: bool = False
+    store: Store,
+    project: str | list[str] | None,
+    refresh: float,
+    buried: bool = False,
 ) -> None:
     from . import show
     from .tui.app import Actions, Links, Sessions, Tabs, run
     from .tui.model import Folds
 
     cfg = config.load()
-    catch = None
-    if project is not None and project not in store.projects():
-        catch = catch_identity(cfg, project)
-    if project is not None and catch is None:
-        store.load(project)
+    names = [project] if isinstance(project, str) else list(project or [])
+    # track PROJECT focuses the view on that project's tab, track
+    # nordhealth on that identity's catch-all; several names, on all of
+    # them together.
+    focus = focus_of(store, cfg, names) if names else None
+    project = names[0] if names else None
     remote = Remote(store, cfg)
     remote.buried = buried
     filtered: list[str | None] = [None]
-
-    # track PROJECT focuses the view on that project's tab; track
-    # nordhealth on that identity's catch-all.
-    focus = None
-    if project is not None:
-        focus = project if catch is not None else tabs.top_of(store, cfg, project)
 
     def now(identity: str | None) -> list[NowLine]:
         filtered[0] = identity

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import unittest
 
-from support import StoreCase
-from track import config, tabs
+import pytest
+
+from support import StoreCase, seed
+from track import cli, config, tabs
 from track.model import TrackError
 from track.tui.model import NowLine, fold
 
@@ -130,3 +132,32 @@ def test_a_catch_alls_name_focuses_its_tab() -> None:
     focused = live.focused_tabs(found, "nordhealth")
     assert [t.name for t in focused] == ["NOW", "nordhealth"]
     assert focused[0].count == 3
+
+
+def test_several_names_focus_their_tabs_together() -> None:
+    # track oth-refactors th04: two projects of one repository, side by side.
+    from track import live
+    from track.tabs import Tab
+
+    found = [
+        Tab("NOW", "now", count=6),
+        Tab("one", "project", "private", "kuu", ("one",), 2),
+        Tab("two", "project", "private", "koko", ("two",), 3),
+        Tab("three", "project", "private", "", ("three",), 1),
+    ]
+    focused = live.focused_tabs(found, {"one", "two"})
+    assert [t.name for t in focused] == ["NOW", "one", "two"]
+    assert focused[0].count == 5
+
+
+def test_track_prints_several_projects(store, capsys) -> None:
+    table = "| id | parent | item | size | status |\n|---|---|---|---|---|\n"
+    seed(store, "one", f"# one\n\n{table}| a | | A | M | todo |\n")
+    seed(store, "two", f"# two\n\n{table}| b | | B | M | todo |\n")
+    cli.main(["one", "two", "--plain"], store)
+    out = capsys.readouterr().out
+    assert "⚪ a M" in out and "⚪ b M" in out
+    # An unknown name fails before anything prints.
+    with pytest.raises((TrackError, SystemExit)):
+        cli.main(["one", "nope", "--plain"], store)
+    assert "⚪ a M" not in capsys.readouterr().out

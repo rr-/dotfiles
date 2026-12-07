@@ -342,6 +342,28 @@ def snapshot(store: Store) -> None:
         print(f"track: no snapshot today: {error}", file=sys.stderr)
 
 
+def print_one(store: Store, name: str) -> None:
+    """track NAME, piped: a project's detail, or a catch-all tab's lines."""
+    from . import config
+    from .live import catch_identity, lines_of
+
+    cfg = config.load()
+    catch = None
+    if name not in store.projects():
+        catch = catch_identity(cfg, name)
+    if catch is not None:
+        from . import tabs
+
+        for line in lines_of(cfg, tabs.catch_groups(store, cfg, catch)):
+            if line.ticket:
+                key = line.where or line.ticket
+                print(f"{line.glyph}  {key}  {line.text}")
+    elif name in store.retired():
+        print(retired_line(name))
+    else:
+        print(text.detail(store, store.load(name)))
+
+
 def main(argv: list[str] | None = None, store: Store | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     try:
@@ -364,7 +386,11 @@ def run(argv: list[str], store: Store | None) -> None:
         "through the live view or the track MCP server. Other commands: "
         + ", ".join(sorted(COMMANDS)),
     )
-    parser.add_argument("project", nargs="?", help="open this project directly")
+    parser.add_argument(
+        "project",
+        nargs="*",
+        help="open these projects (or catch-all tabs) directly, together",
+    )
     parser.add_argument(
         "--here",
         metavar="PATH",
@@ -395,6 +421,8 @@ def run(argv: list[str], store: Store | None) -> None:
         if printed:
             print(printed)
         return
+    wanted: list[str] = a.project
+    a.project = wanted[0] if len(wanted) == 1 else None
     if a.project and a.project not in store.projects():
         from . import config, show
         from . import remote as rem
@@ -408,7 +436,7 @@ def run(argv: list[str], store: Store | None) -> None:
                 else show.detail(store, cfg, found)
             )
             return
-    names = [a.project] if a.project else store.projects()
+    names = wanted or store.projects()
     interactive = not a.plain and sys.stdin.isatty() and sys.stdout.isatty()
     if a.buried and not interactive and not a.json:
         from . import remote as rem
@@ -425,26 +453,19 @@ def run(argv: list[str], store: Store | None) -> None:
     elif interactive:
         from .live import live_view
 
-        live_view(store, a.project, a.refresh, a.buried)
-    elif a.project:
+        live_view(store, wanted, a.refresh, a.buried)
+    elif wanted:
         from . import config
-        from .live import catch_identity, lines_of
+        from .live import catch_identity
 
         cfg = config.load()
-        catch = None
-        if a.project not in store.projects():
-            catch = catch_identity(cfg, a.project)
-        if catch is not None:
-            from . import tabs
-
-            for line in lines_of(cfg, tabs.catch_groups(store, cfg, catch)):
-                if line.ticket:
-                    key = line.where or line.ticket
-                    print(f"{line.glyph}  {key}  {line.text}")
-        elif a.project in store.retired():
-            print(retired_line(a.project))
-        else:
-            print(text.detail(store, store.load(a.project)))
+        for name in wanted:
+            if name not in store.projects() and catch_identity(cfg, name) is None:
+                store.load(name)  # says there is no such project
+        for at, name in enumerate(wanted):
+            if at:
+                print()
+            print_one(store, name)
     elif not names:
         print("no projects yet")
     else:
