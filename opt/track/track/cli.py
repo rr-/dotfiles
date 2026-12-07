@@ -427,7 +427,21 @@ def run(argv: list[str], store: Store | None) -> None:
 
         live_view(store, a.project, a.refresh, a.buried)
     elif a.project:
-        if a.project in store.retired():
+        from . import config
+        from .live import catch_identity, lines_of
+
+        cfg = config.load()
+        catch = None
+        if a.project not in store.projects():
+            catch = catch_identity(cfg, a.project)
+        if catch is not None:
+            from . import tabs
+
+            for line in lines_of(cfg, tabs.catch_groups(store, cfg, catch)):
+                if line.ticket:
+                    key = line.where or line.ticket
+                    print(f"{line.glyph}  {key}  {line.text}")
+        elif a.project in store.retired():
             print(retired_line(a.project))
         else:
             print(text.detail(store, store.load(a.project)))

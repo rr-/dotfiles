@@ -453,12 +453,17 @@ def tab_of(store: Store, cfg: config.Config, project: str, ticket: str) -> str:
     return tabs.Router(store, cfg).tab(found)
 
 
+def catch_identity(cfg: config.Config, name: str) -> str | None:
+    """The identity whose catch-all tab is called name (nordhealth, misc)."""
+    return next((i for i in cfg.identities if tabs.catch_name(i) == name), None)
+
+
 def focused_tabs(found: list[tabs.Tab], focus: str | None) -> list[tabs.Tab]:
-    """Focus mode (track PROJECT): NOW and the project's tab, NOW counting
-    only what is in it; every tab without a focus."""
+    """Focus mode (track PROJECT, or a catch-all tab's name): NOW and that
+    tab, NOW counting only what is in it; every tab without a focus."""
     if focus is None:
         return found
-    kept = [t for t in found if t.kind == "project" and t.name == focus]
+    kept = [t for t in found if t.kind != "now" and t.name == focus]
     now = dataclasses.replace(
         found[0],
         count=sum(t.count for t in kept),
@@ -503,14 +508,20 @@ def live_view(
     from .tui.model import Folds
 
     cfg = config.load()
-    if project is not None:
+    catch = None
+    if project is not None and project not in store.projects():
+        catch = catch_identity(cfg, project)
+    if project is not None and catch is None:
         store.load(project)
     remote = Remote(store, cfg)
     remote.buried = buried
     filtered: list[str | None] = [None]
 
-    # track PROJECT focuses the view on that project's tab.
-    focus = tabs.top_of(store, cfg, project) if project is not None else None
+    # track PROJECT focuses the view on that project's tab; track
+    # nordhealth on that identity's catch-all.
+    focus = None
+    if project is not None:
+        focus = project if catch is not None else tabs.top_of(store, cfg, project)
 
     def now(identity: str | None) -> list[NowLine]:
         filtered[0] = identity

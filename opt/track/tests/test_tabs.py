@@ -109,3 +109,24 @@ def test_a_project_named_like_the_catch_all_is_one_tab_holding_both(store) -> No
     ids = [t.id for t in live.tab_snapshot(store, CFG, found[0]).tickets]
     assert "odd-job" in ids
     assert "@group/repo!12" in ids
+
+
+def test_a_catch_alls_name_focuses_its_tab() -> None:
+    # track nordhealth said "no project nordhealth", though the tab bar
+    # shows a nordhealth tab: only projects could be focused.
+    from test_remote import CFG
+
+    from track import live
+    from track.tabs import Tab
+
+    assert live.catch_identity(CFG, "nordhealth") == "nordhealth"
+    assert live.catch_identity(CFG, "misc") == "private"
+    assert live.catch_identity(CFG, "nope") is None
+    found = [
+        Tab("NOW", "now", count=4),
+        Tab("demo", "project", "private", "kuu", ("demo",), 1),
+        Tab("nordhealth", "catch", "nordhealth", count=3),
+    ]
+    focused = live.focused_tabs(found, "nordhealth")
+    assert [t.name for t in focused] == ["NOW", "nordhealth"]
+    assert focused[0].count == 3
