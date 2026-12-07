@@ -113,7 +113,8 @@ sending, send only after the user's OK, then `track_nudge`.
 - **End of every step:** `track_handoff`, written so a fresh session can
   continue from it alone: what happened, PR number, branch or worktree,
   checks run, the next concrete action. `next=review` with the range or
-  branch the moment it is ready for the user. Never just say "you can
+  the ticket's own branch (never `main`) the moment it is ready for the
+  user; once its PR merged and it is done, a handoff only adds the note. Never just say "you can
   review" in chat. A Stop hook blocks the end of a turn once when your
   ticket is `agent`, the turn committed or noted, and no handoff
   followed.

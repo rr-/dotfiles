@@ -267,7 +267,11 @@ leaves not `none`, weighted by size.
 | ready for the user's review | `user·review` | 👁 (💋 in private); the first band in NOW; 👁 in the tally; the terminal bell rings once (tmux flags the window; `bell = false` turns it off) |
 | merging | `agent·merging` | 🔀; the second band in NOW; 🔀 in the tally; the forge cell says what it waits for |
 
-Ready for review appears inside `track_handoff(next="review")`. Merging
+Ready for review appears inside `track_handoff(next="review")`, which
+names the ticket's own range or branch: a mainline (`main`,
+`origin/master`) is refused, since linked as the ticket's branch it never
+lands. A handoff on a ticket that is done because its pull request
+merged only adds its note; the ticket stays done. Merging
 appears when an agent runs `gh pr merge --auto` or `glab mr merge`: the
 PostToolUse hook starts `track react`, which refetches the PR, and the
 adapters read auto-merge and merge trains into `merge_queued`. `react`

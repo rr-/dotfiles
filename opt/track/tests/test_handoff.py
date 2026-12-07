@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import unittest
 
+import pytest
+
 from support import StoreCase, seed
 from track import changes
 from track.model import TrackError
@@ -81,3 +83,54 @@ class HandoffTests(StoreCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def demo(store):
+    from support import seed
+
+    seed(store, "demo", PLAN)
+    return store.load("demo")
+
+
+def merged_and_done(store) -> None:
+    """Ticket a, done, with its pull request merged."""
+    from test_remote import CFG, mr
+
+    from track import remote as rem
+
+    rem.write(store, CFG, CFG.connectors["nh-gitlab"], mr(476, state="merged"))
+    rem.link(store, "demo/a", "group/repo!476")
+    changes.set_status(store, store.load("demo"), "a", "done")
+
+
+def test_review_on_the_mainline_is_refused(store) -> None:
+    # A handoff named branch main: linked as the ticket's branch, it
+    # never landed, and the review it opened could not close.
+    plan = demo(store)
+    for name in ("main", "origin/main", "master"):
+        with pytest.raises(TrackError, match="mainline"):
+            changes.handoff(store, plan, "a", "did it", "review", branch=name)
+    assert store.load("demo").row("a")["status"] == "agent"
+    assert store.db.execute("SELECT count(*) FROM links").fetchone()[0] == 0
+
+
+def test_a_handoff_keeps_a_merged_ticket_done(store) -> None:
+    # artifacts-closed-prs: done by its merged PR, then a review handoff
+    # pulled it back to user·review, red for good.
+    demo(store)
+    merged_and_done(store)
+    said = changes.handoff(
+        store, store.load("demo"), "a", "done, verified", "review", range="a..b"
+    )
+    assert "stays done" in said
+    assert store.load("demo").row("a")["status"] == "done"
+    assert "done, verified" in (store.notes("demo", "a") or "")
+    with pytest.raises(TrackError, match="reopen"):
+        changes.handoff(store, store.load("demo"), "a", "q", "ask", question="why?")
+
+
+def test_a_done_ticket_without_a_merge_still_reopens(store) -> None:
+    plan = demo(store)
+    changes.set_status(store, plan, "b", "done")
+    changes.handoff(store, store.load("demo"), "b", "more", "review", range="a..b")
+    assert store.load("demo").row("b")["status"] == "user"

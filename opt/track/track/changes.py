@@ -747,6 +747,25 @@ def reviewed(review: dict | None) -> tuple[str, str, str]:
     )
 
 
+MAINLINES = {"main", "master", "trunk", "HEAD"}
+
+
+def mainline(name: str) -> bool:
+    """main, master, origin/main, HEAD and the like: never a ticket's own."""
+    return name.strip().removeprefix("origin/") in MAINLINES
+
+
+def merged_pr(store: Store, item: int) -> bool:
+    """A change request linked to the item has merged."""
+    from . import remote as rem
+
+    for other in rem.graph(store).of(item):
+        found = store.item(other)
+        if found is not None and found["kind"] == "mr" and found["state"] == "merged":
+            return True
+    return False
+
+
 def handoff(
     store: Store,
     plan: Plan,
@@ -783,8 +802,25 @@ def handoff(
     state = row["status"]
     said = ""
     extra: dict[str, object] = {"next": next}
+    if branch.strip() and mainline(branch):
+        # A ticket's branch is its own; main linked as one never lands.
+        raise TrackError(
+            f"{branch.strip()} is the mainline, not {ticket}'s branch;"
+            " name the ticket's branch, or leave branch out"
+        )
+    item = store.item_id(plan.name, ticket)
+    # Its pull request merged: the ticket is done, and a late handoff
+    # only adds its note.
+    settled = state == Word.DONE and merged_pr(store, item)
+    if settled and next == "ask":
+        raise TrackError(
+            f"{ticket} is done (its pull request merged); ask on an open"
+            " ticket, or reopen this one with track_set first"
+        )
     with store.atomic():
-        if next == "review":
+        if settled:
+            said = "stays done: its pull request merged"
+        elif next == "review":
             where = range.strip() or branch.strip()
             if not where:
                 raise TrackError(
@@ -810,7 +846,6 @@ def handoff(
             said = ask(store, plan, question, options, pick, ticket, context)
             extra["thread"] = said
             said = f"asked {said}"
-        item = store.item_id(plan.name, ticket)
         if branch.strip():
             store.link(item, branch.strip(), "branch")
         store.append_note(plan.name, ticket, "handoff", text, "handoff", extra)
