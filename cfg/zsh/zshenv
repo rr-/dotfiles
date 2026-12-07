@@ -73,6 +73,8 @@ j() {
         just "$@"
     fi
 }
+# OldCastle fansub tools, run in the current directory: oc mux 05
+alias oc='just -f ~/work/oc/tools/justfile'
 alias rg='rg -.'
 
 kill-defunct() {
