@@ -400,6 +400,9 @@ Then:
   10 minutes (a pipeline finishing does not touch an MR's update time);
 - items that links name but no sync has seen (an MR a Linear attachment
   points at) are fetched by key, a few per run;
+- strays, items a connector holds but no longer owns (taken before its
+  scope narrowed to an org), go to the connector that owns them, or are
+  deleted when that one has its own copy;
 - the landed sweep (5.2) stores `done` on tickets whose work is in;
 - reviews that died open are closed, and adopted repositories get
   track as their review store (section 10).

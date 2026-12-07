@@ -220,6 +220,11 @@ def run(
                 message = describe(error)
                 record(store, connector.name, error=message)
                 results[connector.name] = f"error: {message}"
+        try:
+            if moved := strays(store, cfg, done):
+                results["strays"] = ", ".join(moved)
+        except Exception as error:
+            results["strays"] = f"error: {describe(error)}"
         for connector, adapter in done:
             try:
                 count = dangling(store, cfg, connector, adapter)
@@ -236,6 +241,56 @@ def run(
             store.set_meta("sync_finished", now())
         touch(store)
         return results
+
+
+def strays(store: Store, cfg: Config, done: list[tuple[Connector, Any]]) -> list[str]:
+    """Items a connector holds but no longer owns (an older sync, before
+    its scope narrowed, took another's pull request) go to the connector
+    that owns them, or, when that one has its own copy, are deleted: a
+    stray shows under the wrong identity's tab. Says what moved."""
+    said = []
+    for connector, adapter in done:
+        rows = store.db.execute(
+            "SELECT id, ext_key FROM items WHERE source = ? AND deleted IS NULL"
+            " AND kind IN ('ticket', 'mr')",
+            (connector.name,),
+        ).fetchall()
+        for row in rows:
+            if adapter.owns(row["ext_key"]):
+                continue
+            owner = next(
+                (c for c, a in done if c is not connector and a.owns(row["ext_key"])),
+                None,
+            )
+            if owner is None:
+                continue
+            twin = store.db.execute(
+                "SELECT id FROM items WHERE source = ? AND ext_key = ?"
+                " AND deleted IS NULL",
+                (owner.name, row["ext_key"]),
+            ).fetchone()
+            with store.atomic():
+                if twin is not None:
+                    store.db.execute(
+                        "UPDATE items SET deleted = ? WHERE id = ?", (now(), row["id"])
+                    )
+                    store.event(
+                        row["id"],
+                        "delete",
+                        {"id": row["ext_key"], "why": f"{owner.name} has it"},
+                    )
+                else:
+                    store.db.execute(
+                        "UPDATE items SET source = ?, identity = ? WHERE id = ?",
+                        (owner.name, owner.identity, row["id"]),
+                    )
+                    store.event(
+                        row["id"],
+                        "move",
+                        {"from": connector.name, "to": owner.name},
+                    )
+            said.append(f"{row['ext_key']} {connector.name} → {owner.name}")
+    return said
 
 
 def describe(error: Exception) -> str:

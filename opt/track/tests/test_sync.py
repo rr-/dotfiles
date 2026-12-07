@@ -178,3 +178,50 @@ class CliTests(StoreCase):
         self.assertIn("buried: hidden until it changes remotely", text)
         bury = self.store.events(rem.need(self.store, "!12")["id"], ("bury",))
         self.assertEqual(json.loads(bury[0]["payload"])["reason"], "not now")
+
+
+class Owns:
+    """An adapter that owns the keys starting with prefix."""
+
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    def owns(self, key: str) -> bool:
+        return key.startswith(self.prefix)
+
+
+def test_a_stray_goes_to_the_connector_that_owns_it(store) -> None:
+    # An opentouhou pull request taken by nordhealth's connector before its
+    # scope narrowed stayed in the nordhealth tab.
+    from test_messages import GITHUB, pr
+
+    nh = CFG.connectors["nh-gitlab"]
+    rem.write(store, CFG, nh, pr())
+    done = [(nh, Owns("group/")), (GITHUB, Owns("Cirno-Labs/"))]
+
+    said = sync.strays(store, CFG, done)
+    assert said == ["Cirno-Labs/opentouhou-cases#2 nh-gitlab → priv-github"]
+    row = rem.find(store, "Cirno-Labs/opentouhou-cases#2")
+    assert (row["source"], row["identity"]) == ("priv-github", GITHUB.identity)
+    assert sync.strays(store, CFG, done) == []
+
+
+def test_a_stray_with_a_twin_is_deleted(store) -> None:
+    from test_messages import GITHUB, pr
+
+    nh = CFG.connectors["nh-gitlab"]
+    rem.write(store, CFG, nh, pr())
+    rem.write(store, CFG, GITHUB, pr())
+    done = [(nh, Owns("group/")), (GITHUB, Owns("Cirno-Labs/"))]
+    both = store.db.execute(
+        "SELECT source FROM items WHERE ext_key = ? ORDER BY id",
+        ("Cirno-Labs/opentouhou-cases#2",),
+    ).fetchall()
+    assert [r["source"] for r in both] == ["nh-gitlab", "priv-github"]
+
+    sync.strays(store, CFG, done)
+    rows = store.db.execute(
+        "SELECT source FROM items WHERE ext_key = ? AND deleted IS NULL",
+        ("Cirno-Labs/opentouhou-cases#2",),
+    ).fetchall()
+    assert [r["source"] for r in rows] == ["priv-github"]
