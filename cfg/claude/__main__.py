@@ -36,6 +36,41 @@ def point_at_our_theme() -> None:
     SETTINGS_PATH.write_text(json.dumps(settings, indent=2) + "\n")
 
 
+# PreToolUse hooks every session gets, wherever it runs
+GLOBAL_HOOKS = {
+    "Bash": [f"python3 {HOOKS_DIR / 'no_claude_attribution.py'}"],
+}
+# no Co-Authored-By trailer, "Generated with Claude Code" or session link
+NO_ATTRIBUTION = {"commit": "", "pr": "", "sessionUrl": False}
+
+
+def wire_global_hooks() -> None:
+    """Register our global hooks and turn Claude Code's own attribution off,
+    leaving whatever else settings.json holds alone."""
+    settings = (
+        json.loads(SETTINGS_PATH.read_text()) if SETTINGS_PATH.exists() else {}
+    )
+    before = json.dumps(settings)
+    settings["attribution"] = NO_ATTRIBUTION
+    pre = settings.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    present = {
+        hook.get("command") for entry in pre for hook in entry.get("hooks", [])
+    }
+    for matcher, commands in GLOBAL_HOOKS.items():
+        missing = [c for c in commands if c not in present]
+        if missing:
+            pre.append(
+                {
+                    "matcher": matcher,
+                    "hooks": [
+                        {"type": "command", "command": c} for c in missing
+                    ],
+                }
+            )
+    if json.dumps(settings) != before:
+        SETTINGS_PATH.write_text(json.dumps(settings, indent=2) + "\n")
+
+
 # the directory has to exist before theme(1) runs, or it skips us
 create_dir(THEMES_DIR)
 point_at_our_theme()
@@ -54,3 +89,4 @@ create_dir(HOOKS_DIR)
 create_symlinks(
     [(path, HOOKS_DIR / path.name) for path in OWN_HOOKS_DIR.glob("*.py")]
 )
+wire_global_hooks()
