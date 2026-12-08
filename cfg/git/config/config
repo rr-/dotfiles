@@ -116,3 +116,9 @@
     # repository, next to the repository's own commit-msg hook.
     command = "$HOME/.config/git/hooks/no-trailers"
     event = commit-msg
+
+[hook "no-claude"]
+    # Rejects "Generated with Claude Code" and the like anywhere in the
+    # message, outside ~/work/wpp and ~/work/nordhealth.
+    command = "$HOME/.config/git/hooks/no-claude"
+    event = commit-msg

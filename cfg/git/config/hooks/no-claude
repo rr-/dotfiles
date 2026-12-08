@@ -1,0 +1,18 @@
+#!/bin/sh
+# commit-msg: reject Claude attribution anywhere in the message: the
+# "Generated with Claude Code" line, its link, or a Co-Authored-By naming
+# Claude that sits outside the trailer block (no-trailers catches the rest).
+# Runs for every repository through hook.no-claude in the global config.
+# Repositories under ~/work/wpp and ~/work/nordhealth are exempt.
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+case "$top/" in
+    "$HOME/work/wpp/"* | "$HOME/work/nordhealth/"*) exit 0 ;;
+esac
+char=$(git config core.commentChar || echo '#')
+found=$(grep -v "^$char" "$1" | grep -inE \
+    'generated (with|by) \[?claude|claude\.com/claude-code|claude\.ai/code|co-authored-by:.*(claude|anthropic)|noreply@anthropic\.com')
+if [ -n "$found" ]; then
+    echo "commit-msg: Claude attribution is not allowed:" >&2
+    printf '%s\n' "$found" | sed 's/^/    /' >&2
+    exit 1
+fi
