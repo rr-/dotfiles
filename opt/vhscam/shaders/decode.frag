@@ -1,0 +1,50 @@
+// The TV: splits the composite signal back into luma and chroma. A notch
+// over one subcarrier cycle gives luma; multiplying by the subcarrier and
+// averaging over three cycles gives chroma. Neither is clean: fine luma
+// detail leaks into the colour as rainbows, and chroma edges leave a dot
+// pattern in the luma.
+
+uniform sampler2D composite;
+uniform float phase_error;   // radians, a steady hue shift
+uniform float phase_noise;   // radians, a hue wobble per line
+uniform float killer;        // chroma left under fully opaque static
+uniform float static_opacity;  // how much static covers the background
+
+out vec4 yiq;
+
+float sample_at(int x, int line) {
+    x = clamp(x, 0, int(sig_size.x) - 1);
+    return texelFetch(composite, ivec2(x, line), 0).r;
+}
+
+void main() {
+    int x = int(gl_FragCoord.x);
+    int line = int(gl_FragCoord.y);
+
+    // One cycle is four samples; half weights at the ends make the
+    // window span exactly one cycle, which cancels the subcarrier.
+    float y = (0.5 * sample_at(x - 2, line) + sample_at(x - 1, line)
+        + sample_at(x, line) + sample_at(x + 1, line)
+        + 0.5 * sample_at(x + 2, line)) / 4.0;
+
+    float wobble = phase_error
+        + phase_noise * (rand(line, int(frame), 0xc0u) - 0.5);
+    float i = 0.0, q = 0.0;
+    for (int k = -6; k <= 6; k++) {
+        float w = abs(k) == 6 ? 0.5 : 1.0;
+        float phase = subcarrier(x + k, line) + wobble;
+        float s = sample_at(x + k, line);
+        i += w * s * cos(phase);
+        q += w * s * sin(phase);
+    }
+    // The static goes on the luma only, so the background keeps its
+    // colour under it, like a weak signal. Only when it covers nearly
+    // everything does the colour killer mute the chroma, or the static
+    // would carry the ghost of the room's colours.
+    float back = 1.0 - texelFetch(composite, ivec2(x, line), 0).g;
+    y = mix(y, tape_static(gl_FragCoord.xy), static_opacity * back);
+    float kill = back * smoothstep(0.6, 1.0, static_opacity);
+    // Twelve samples' worth of weight; demodulating halves the amplitude.
+    float gain = mix(1.0, killer, kill) / 6.0;
+    yiq = vec4(y, i * gain, q * gain, 1.0);
+}
