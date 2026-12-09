@@ -41,14 +41,14 @@ class ConfigTests(StoreCase):
     def test_the_example_parses(self) -> None:
         data = tomllib.loads((ROOT / "config.example.toml").read_text())
         parsed = config.parse(data)
-        self.assertEqual(parsed.order(), ["private", "nordhealth", "wpp"])
+        self.assertEqual(parsed.order(), ["private", "nordhealth"])
         self.assertEqual(parsed.identity("private").glyph("review"), "💋")
-        self.assertEqual(parsed.identity("wpp").glyph("review"), "👁")
+        self.assertEqual(parsed.identity("nordhealth").glyph("review"), "👁")
         self.assertFalse(parsed.identity("nordhealth").weekend_pings)
 
     def test_connectors_are_checked_and_never_hold_tokens(self) -> None:
-        base = {"identity": {"wpp": {"dirs": []}}}
-        good = {"identity": "wpp", "kind": "jira", "token_cmd": "pass x"}
+        base = {"identity": {"nordhealth": {"dirs": []}}}
+        good = {"identity": "nordhealth", "kind": "linear", "token_cmd": "pass x"}
         parsed = config.parse({**base, "connector": {"j": good}})
         self.assertEqual(parsed.connectors["j"].access, "read")
         for bad in (

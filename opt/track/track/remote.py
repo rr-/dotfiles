@@ -262,7 +262,7 @@ def key_pattern(cfg: Config, identity: str) -> re.Pattern[str]:
     patterns = [
         str(c.options.get("keys") or DEFAULT_KEYS)
         for c in cfg.connectors.values()
-        if c.identity == identity and c.kind in ("linear", "jira")
+        if c.identity == identity and c.kind == "linear"
     ] or [DEFAULT_KEYS]
     return re.compile("|".join(f"(?:{p})" for p in dict.fromkeys(patterns)))
 

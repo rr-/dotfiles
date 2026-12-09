@@ -119,7 +119,7 @@ class BoardTests(StoreCase):
         self.assertEqual([ln.glyph for ln in lines], ["💋", "🔴❓", "🔴!", "🔵"])
         self.assertEqual(sum(ln.counted for ln in lines), 3)
         self.assertTrue(lines[1].text.startswith("q1: Which?"))
-        self.assertEqual(now_lines(self.store, config.DEFAULT, "wpp"), [])
+        self.assertEqual(now_lines(self.store, config.DEFAULT, "nordhealth"), [])
 
     def test_the_project_view_draws_the_same_dots(self) -> None:
         _, tickets = states.project_states(self.store, "demo")

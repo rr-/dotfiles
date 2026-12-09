@@ -42,7 +42,7 @@ class RemoteItem:
     state: str  # an MR's: open, draft, merged or closed; a ticket's own status
     updated: str
     ref: str = ""  # how a line shows it: provetcloud!19174; the key if empty
-    parent_key: str = ""  # a Linear project or Jira epic
+    parent_key: str = ""  # a Linear project
     links: tuple[str, ...] = ()  # URLs or keys the remote itself links
     body: str = ""  # searched for ticket keys, never stored
     mr: dict[str, Any] = field(default_factory=dict)
@@ -81,7 +81,6 @@ ADAPTERS = {
     "gitlab": "gitlab",
     "github": "github",
     "linear": "linear",
-    "jira": "jira",
 }
 
 

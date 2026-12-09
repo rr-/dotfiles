@@ -28,7 +28,7 @@ tool call is recorded as events; there are no commits. The design is in
 - **Remote tickets and change requests** are a read-only cache a
   background sync keeps. Reads never fetch.
 
-A folder resolves to an identity (private, nordhealth, wpp), then to the
+A folder resolves to an identity (private, nordhealth), then to the
 project whose repos hold it, then to the ticket its git branch belongs
 to. Tools without `project` use that.
 

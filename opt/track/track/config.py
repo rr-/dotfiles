@@ -20,7 +20,7 @@ from . import paths
 from .model import LEGACY, TrackError, Word
 
 ACCESS = ("read", "comment", "write")
-KINDS = ("gitlab", "github", "linear", "jira")
+KINDS = ("gitlab", "github", "linear")
 ALL_STATES = (*(w.value for w in Word), "qa")
 DEFAULT_GLYPHS = {"review": "👁"}
 

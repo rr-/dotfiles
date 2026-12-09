@@ -21,13 +21,6 @@ glyphs = { review = "👁" }
 weekend_pings = false
 rules = "nordhealth"
 
-[identity.wpp]
-short = "wpp"
-dirs = ["~/work/wpp"]
-states = ["todo", "hold", "agent", "user", "other", "qa", "done"]
-glyphs = { review = "👁" }
-weekend_pings = false
-
 [connector.nh-gitlab]
 identity = "nordhealth"
 kind = "gitlab"
@@ -60,20 +53,3 @@ kind = "github"
 access = "write"
 token_cmd = "gh auth token --user rr-"
 discover = ["authored", "assigned", "review_requested"]
-
-[connector.wpp-github]
-identity = "wpp"
-kind = "github"
-access = "read"
-token_cmd = "gh auth token --user laura-kurczewska-wppes"
-discover = ["authored", "assigned", "review_requested"]
-
-# Deferred: Jira for wpp waits on how track may reach it (DESIGN.md §16).
-# [connector.wpp-jira]
-# identity = "wpp"
-# kind = "jira"
-# host = "example.atlassian.net"
-# access = "read"
-# token_cmd = "..."
-# discover = ["assignee = currentUser()"]
-# keys = '[A-Z]+-\d+'

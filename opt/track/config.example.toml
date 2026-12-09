@@ -31,7 +31,7 @@
 # fails keeps its error to itself and the others go on. Remote items are a
 # read-only cache; the remote stays the source of truth, and sync never
 # writes outward.
-#   kind       gitlab | github | linear | jira (jira is not built yet)
+#   kind       gitlab | github | linear
 #   access     what agents may do through it, always after your OK:
 #                read     track only fetches
 #                comment  agents may also post comments and nudges
@@ -42,7 +42,7 @@
 #   discover   what to pull in: authored, assigned, review_requested
 #              (gitlab, github), label:NAME (linear: issues with the
 #              label count as yours, like assigned ones)
-#   keys       a regex for ticket keys (linear, jira), used to link MRs
+#   keys       a regex for ticket keys (linear), used to link MRs
 #              to tickets by branch name, title and description (no
 #              commit trailers); without one, [A-Z][A-Z0-9]{1,9}-\d+
 #   host       the server (gitlab; default gitlab.com)
@@ -50,10 +50,9 @@
 #   routing    gitlab: also fetch code-owner rules and changed paths, for
 #              the nordhealth rules' reviewer routing
 #
-# The six accounts, by identity:
+# The accounts, by identity:
 #   nordhealth  GitLab (code, MRs), GitHub (a few repos), Linear (tickets)
 #   private     GitHub
-#   wpp         GitHub, Jira
 
 # The live view rings the terminal bell once when a review becomes ready
 # for you (tmux flags the window); false turns it off.
@@ -82,13 +81,6 @@ states = ["todo", "hold", "agent", "user", "other", "qa", "done"]
 glyphs = { review = "👁" }
 weekend_pings = false
 rules = "nordhealth"  # reviewer routing and the action engine
-
-[identity.wpp]
-short = "wpp"
-dirs = ["~/work/wpp"]
-states = ["todo", "hold", "agent", "user", "other", "qa", "done"]
-glyphs = { review = "👁" }
-weekend_pings = false
 
 # A workstream with its own tab: tr05 sits under it, and the TRX repos'
 # pull requests land in it.
@@ -130,18 +122,3 @@ weekend_pings = false
 # access = "write"
 # token_cmd = "gh auth token --user rr-"
 # repos = ["rr-/opentouhou"]
-
-# [connector.wpp-github]
-# identity = "wpp"
-# kind = "github"
-# access = "read"
-# token_cmd = "gh auth token --user laura-kurczewska-wppes"
-
-# [connector.wpp-jira]
-# identity = "wpp"
-# kind = "jira"
-# host = "example.atlassian.net"
-# access = "read"
-# token_cmd = "pass wpp/jira-token"
-# discover = ["assignee = currentUser()"]
-# keys = '[A-Z]+-\d+'

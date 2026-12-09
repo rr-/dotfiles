@@ -395,16 +395,11 @@ class ConfigTests(unittest.TestCase):
         cfg = config.parse(tomllib.loads((ROOT / "config.laura.toml").read_text()))
         self.assertEqual(
             sorted(cfg.connectors),
-            ["nh-github", "nh-gitlab", "nh-linear", "priv-github", "wpp-github"],
+            ["nh-github", "nh-gitlab", "nh-linear", "priv-github"],
         )
         self.assertEqual(cfg.identity("nordhealth").rules, "nordhealth")
         for kind in config.KINDS:
             self.assertTrue(connectors.adapter_class(kind))
-
-    def test_jira_waits(self) -> None:
-        cls = connectors.adapter_class("jira")
-        with self.assertRaisesRegex(TrackError, "deferred"):
-            list(cls(connector("jira"), "t").fetch(None))
 
 
 def test_an_org_or_repos_connector_owns_only_its_own() -> None:

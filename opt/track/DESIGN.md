@@ -89,7 +89,7 @@ copies older than 14 days. No cron, no git, no off-machine copy.
 |---|---|---|---|
 | project | local | track | agents (`track_new`, `track_owner`, `track_retire`), the user |
 | local ticket | local | track | agents through MCP, the user through the live view |
-| remote ticket (Linear issue, later Jira) | a connector | the remote | sync only; track adds events (nudges, tasks, notes, burial, placement) |
+| remote ticket (Linear issue) | a connector | the remote | sync only; track adds events (nudges, tasks, notes, burial, placement) |
 | change request (GitLab MR, GitHub PR) | a connector | the remote | sync only, as above |
 
 A project is an item too: its row holds its plan prose, column order,
@@ -101,7 +101,7 @@ keeps the normalised remote state as JSON (`items.remote`) and when it
 was synced.
 
 **Identities.** An identity is who the user is in a directory tree:
-`private`, `nordhealth`, `wpp`. It owns folders, connectors, glyphs (the
+`private`, `nordhealth`. It owns folders, connectors, glyphs (the
 review mark is 💋 in private, 👁 elsewhere), whether agents may chase
 people on weekends, and an optional rules plugin. A company is an
 identity, never a project. A folder belongs to the identity whose
@@ -369,7 +369,7 @@ A connector is one account on one service, tied to one identity, in
 
 | field | meaning |
 |---|---|
-| `kind` | `gitlab`, `github`, `linear`, `jira` (jira syncs nothing yet and says so in its error) |
+| `kind` | `gitlab`, `github`, `linear` |
 | `access` | `read`: track only fetches. `comment`: agents may also post comments and nudges. `write`: also status changes and merges. Always after the user's OK. |
 | `token_cmd` | prints a token on stdout when a sync needs one; tokens are never stored, and a `token` key is refused |
 | `discover` | what to pull in: `authored`, `assigned`, `review_requested`, `label:NAME` |
@@ -472,7 +472,7 @@ every tab.
 ### 9.1 Tabs and NOW
 
 ```
- NOW 🔴3 👁2 │ oth-refactors kuu 👁2 │ th04 koko │ misc │ nordhealth 🔴3 │ wpp
+ NOW 🔴3 👁2 │ oth-refactors kuu 👁2 │ th04 koko │ misc │ nordhealth 🔴3
 ```
 
 - **NOW** is the first tab and the only one that cuts across: what is
@@ -904,7 +904,7 @@ through. It is one forced tool call, and only when the agent forgot.
 - **No starting or steering agents.** track never starts a session,
   arranges windows or types into a harness. A dispatched action is a
   message the owner's session hears.
-- **No remote editing UI.** No changing Linear or Jira status, assignees
+- **No remote editing UI.** No changing Linear status, assignees
   or labels. The only outward commands are the `run` actions, behind `y`
   and `access = "write"`.
 - **No mirroring of forge discussions.** Only whose move it is and a
@@ -928,8 +928,6 @@ through. It is one forced tool call, and only when the agent forgot.
 
 ### Not built yet
 
-- Jira: a `jira` connector syncs nothing and says so; it waits on how
-  track may reach wpp's Jira.
 - The draft action dispatches the request; posting the drafted reply on
   `y` is not built.
 - GitHub adapters cannot retry a pipeline.
