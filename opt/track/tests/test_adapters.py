@@ -284,6 +284,7 @@ class GitHubTests(unittest.TestCase):
             "rr-",
         )
         self.assertEqual(asked.mr["role"], ["reviewer"])
+        self.assertEqual(asked.mr["requested"], ["rr-"])
         self.assertEqual(
             (asked.mr["approved"], asked.mr["merge_queued"]), (False, True)
         )

@@ -275,14 +275,17 @@ def by_rank(nodes: list[Node]) -> list[Node]:
 def groups(
     store: Store, cfg: Config, identity: str | None = None, buried: bool = False
 ) -> list[Group]:
-    """NOW's groups, most pressing first; buried items only on asking."""
+    """NOW's groups, most pressing first; buried items, and change requests
+    the user approved as a reviewer, only on asking."""
     links = rem.graph(store)
     parents = Parents(store, cfg, links)
     waits = messages.waiting(store)
     balls = states.remote_states(store, cfg, identity, links)
     by_id = {row["id"]: (row, found) for row, found, _, _ in balls}
     hidden = {
-        row["id"] for row, _, _, _ in balls if rem.burial(store, row["id"]) is not None
+        row["id"]
+        for row, found, _, _ in balls
+        if found.reviewed or rem.burial(store, row["id"]) is not None
     }
     out: dict[str, Group] = {}
 

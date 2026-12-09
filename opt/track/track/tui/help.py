@@ -79,7 +79,8 @@ plan
   C-j C-k          move the ticket past its next / previous sibling
   d                delete the ticket, its leaves and notes (y to confirm)
   b U B            bury a finished row and its finished children /
-                   unbury it / show buried rows; nothing is deleted
+                   unbury it / show buried rows (and MRs you approved
+                   as a reviewer); nothing is deleted
   u                undo the last bury or unbury (again for the one
                    before)
   e E              edit the ticket's notes / the project's plan
@@ -129,8 +130,8 @@ NOW (the items whose move it is, yours first)
   b                bury it (a remote item until it changes remotely,
                    a finished local ticket until unburied); b again
                    or U unburies it; u undoes the last one
-  B                show or hide buried items (track --buried starts
-                   with them shown)
+  B                show or hide buried items and MRs you approved as
+                   a reviewer (track --buried starts with them shown)
                    the header says when sync last ran, and which
                    connector failed; sync runs in the background
 

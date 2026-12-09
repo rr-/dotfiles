@@ -219,6 +219,62 @@ class BuryTests(StoreCase):
             json.loads(back["payload"])["changed"], {"head_sha": ["abc", "def"]}
         )
 
+    def test_approved_review_hides_until_it_needs_the_user(self) -> None:
+        def keys(buried: bool = False) -> list[str]:
+            return [e.ticket for e in board(self.store, CFG, buried=buried)]
+
+        reviewing = {"role": ["reviewer"], "author": "heikki", "reviewers": ["laura"]}
+        rem.write(self.store, CFG, GITLAB, mr(**reviewing))
+        self.assertIn("group/repo!12", keys())  # not yet approved: shown
+        rem.write(self.store, CFG, GITLAB, mr(**reviewing, approved_by=["laura"]))
+        self.assertNotIn("group/repo!12", keys())
+        shown = board(self.store, CFG, buried=True)
+        self.assertTrue([e for e in shown if e.ticket == "group/repo!12"][0].buried)
+        # Others' approvals, the pipeline and a merge bring nothing back.
+        rem.write(
+            self.store,
+            CFG,
+            GITLAB,
+            mr(**reviewing, approved_by=["laura", "ian"], pipeline="failed"),
+        )
+        self.assertNotIn("group/repo!12", keys())
+        # A push that resets the approval does.
+        rem.write(self.store, CFG, GITLAB, mr(**reviewing, head_sha="def"))
+        self.assertIn("group/repo!12", keys())
+        # So does a thread on the user, approved or not.
+        rem.write(
+            self.store,
+            CFG,
+            GITLAB,
+            mr(**reviewing, approved_by=["laura"], threads_on_me=1),
+        )
+        self.assertIn("group/repo!12", keys())
+        rem.write(
+            self.store,
+            CFG,
+            GITLAB,
+            mr(**reviewing, approved_by=["laura"], state="merged"),
+        )
+        self.assertNotIn("group/repo!12", keys(buried=True))
+
+    def test_approving_your_own_mr_hides_nothing(self) -> None:
+        rem.write(self.store, CFG, GITLAB, mr(13, approved_by=["laura"], reviewers=[]))
+        rem.write(
+            self.store,
+            CFG,
+            GITLAB,
+            mr(
+                14,
+                role=["assignee", "reviewer"],
+                author="heikki",
+                approved_by=["laura"],
+                reviewers=[],
+            ),
+        )
+        shown = [e.ticket for e in board(self.store, CFG)]
+        self.assertIn("group/repo!13", shown)
+        self.assertIn("group/repo!14", shown)
+
     def test_unbury(self) -> None:
         item, _ = rem.write(self.store, CFG, GITLAB, mr())
         rem.bury(self.store, "!12")
@@ -247,6 +303,24 @@ class StateTests(StoreCase):
             ({"role": ["reviewer"], "author": "heikki"}, ("user", "review")),
             (
                 {"role": ["reviewer"], "author": "heikki", "approved_by": ["laura"]},
+                ("other", "reviewed"),
+            ),
+            (
+                {
+                    "role": ["reviewer"],
+                    "author": "heikki",
+                    "approved_by": ["laura"],
+                    "requested": ["laura"],
+                },
+                ("user", "review"),
+            ),
+            (
+                {
+                    "role": ["reviewer"],
+                    "author": "heikki",
+                    "approved_by": ["laura"],
+                    "mentioned": ["laura"],
+                },
                 ("other", "author"),
             ),
             (

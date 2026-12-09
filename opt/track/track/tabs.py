@@ -234,8 +234,9 @@ def remote_groups(
         b for b in states.remote_states(store, cfg, None, router.links) if keep(b[0])
     ]
     by_id = {r["id"]: (r, ball) for r, ball, _, _ in balls}
+    graves = rem.buried(store) | {i for i, (_, b) in by_id.items() if b.reviewed}
     hidden = hidden_by_burial(
-        parents, rem.buried(store), {i: ball.live for i, (_, ball) in by_id.items()}
+        parents, graves, {i: ball.live for i, (_, ball) in by_id.items()}
     )
     shown = {i for i in by_id if buried or i not in hidden}
     dues: dict[str, str] = {}

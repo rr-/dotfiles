@@ -77,10 +77,11 @@ def register(server: FastMCP, store: Store) -> None:
     @server.tool(annotations=READ_ONLY)
     def track_now(identity: str | None = None, everything: bool = False) -> str:
         """What waits on whom, most pressing first: the user's red items
-        (everything=True adds blue and yellow), local plans and remote
-        tickets and MRs alike, one line each with its mark and age."""
+        (everything=True adds blue and yellow, buried items and MRs the user
+        approved as a reviewer), local plans and remote tickets and MRs
+        alike, one line each with its mark and age."""
         warm()
-        lines = now_lines(store, cfg(), identity)
+        lines = now_lines(store, cfg(), identity, everything)
         out = [
             f"{ln.glyph} {ln.who:5} {ln.place}  {ln.text}  {ln.age}".rstrip()
             for ln in lines

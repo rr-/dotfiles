@@ -54,6 +54,7 @@ REASONS: dict[str, tuple[str, ...]] = {
     Word.OTHER: (
         "review",
         "author",
+        "reviewed",
         "draft",
         "maintainers",
         "nudge",

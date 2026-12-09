@@ -46,6 +46,7 @@ GLYPH = {
 # The mark beside a red dot, by reason; any other reason of the user's is !.
 MARKS = {"ask": "❓", "read": "↩", "reply": "↩", "ci": "✗", "merge": "⇥"}
 REVIEW = "review"  # drawn alone, as the identity's glyph: 👁, 💋 in private
+REVIEWED = "reviewed"  # approved, nothing on the user: shown only with the buried
 MERGING = "🔀"  # agent·merging, drawn alone
 HOLLOW = "⭕"  # a roll-up with something of the user's below
 # Most pressing first: the words, and the user's reasons among themselves.
@@ -98,6 +99,12 @@ class State:
     @property
     def merging(self) -> bool:
         return self.own and self.word == Word.AGENT and self.reason == "merging"
+
+    @property
+    def reviewed(self) -> bool:
+        """The user only reviews it and approved it: hidden like a buried
+        item, back once the approval goes or something is on the user."""
+        return self.own and self.word == Word.OTHER and self.reason == REVIEWED
 
 
 def rollup(children: Iterable[State], since: str = "") -> State:
@@ -248,7 +255,13 @@ def resolve_mr(
         if on_me:
             return State(Word.USER, "reply", f"@{author} answered you", since)
         if me and me in (remote.get("approved_by") or []):
-            return State(Word.OTHER, "author", f"you approved; @{author}'s move", since)
+            if me in (remote.get("requested") or []):
+                why = f"@{author} asks for your review again"
+                return State(Word.USER, REVIEW, why, since)
+            why = f"you approved; @{author}'s move"
+            if me in (remote.get("mentioned") or []):
+                return State(Word.OTHER, "author", why, since)
+            return State(Word.OTHER, REVIEWED, why, since)
         if state == "draft":
             return State(Word.OTHER, "draft", f"@{author}'s draft", since)
         return State(Word.USER, REVIEW, f"@{author} asks for your review", since)

@@ -159,7 +159,7 @@ the sort order and the actions; a **why**, one line for people; and
 |---|---|
 | `user` | `ask` ❓, `review` 👁/💋, `read` ↩, `reply` ↩, `ci` ✗, `merge` ⇥; `conflict draft manual reviewer task work` all draw `!` |
 | `agent` | `work`, `reply` (the user wrote; an agent must answer), `land`, `merging` 🔀, `ci` |
-| `other` | `review author draft maintainers nudge qa work` |
+| `other` | `review author reviewed draft maintainers nudge qa work` |
 | `done` | `merged closed` |
 | `none` | `scope linked retired` |
 
@@ -217,7 +217,7 @@ change request found only through a link to a ticket is not the user's.
 | any | merged or closed → `done`; an agent addressing it (nordhealth, 30 min) → `agent·work` |
 | linked; mentioned with nothing waiting | `none·linked`: dim, under its ticket, never counted |
 | mentioned | `user·reply` |
-| reviewer | a thread on the user → `user·reply`; the user approved → `other·author`; draft → `other·draft`; else `user·review` |
+| reviewer | a thread on the user → `user·reply`; the user approved and is asked again (GitHub) → `user·review`; the user approved and mentioned themself → `other·author`; the user approved → `other·reviewed`; draft → `other·draft`; else `user·review` |
 | author, assignee | threads on the user → `user·reply`; changes requested → `user·reply`; pipeline failed → `user·ci`; conflicts → `user·conflict`; merge queued or auto-merge → `agent·merging`; pipeline running → `agent·ci`; approved and green → `user·merge`; cannot merge → `other·maintainers`; an open nudge → `other·nudge`; an open task → `user·task`; draft → `user·draft`; a manual job → `user·manual`; reviewers set → `other·review`; else `user·reviewer` |
 
 A message of the user's waiting on an agent turns any remote item
@@ -423,6 +423,16 @@ by them, which is complete but noisy. An item they bury (`b`,
 back by itself. The `bury` event records what the item looked like, so
 it is always clear what brought it back. A finished local ticket stays
 buried until unburied.
+
+**Done reviewing.** A change request the user only reviews (no author
+or assignee role) and has approved resolves to `other·reviewed`, which
+every view hides as if buried: NOW, the tabs, `track_work_actions`. It
+is derived on each read, never stored, so it cannot drift: it comes back
+only when the approval goes (a push resets it, or the user unapproves),
+a thread waits on the user, or, on GitHub, the user is asked to review
+again. A pipeline, another's approval or a note from someone else
+changes nothing. `B`, `track --buried` and `track_now(everything=True)`
+show these rows, dim, with the buried ones.
 
 ### 7.3 Read-only to forges, with one exception
 

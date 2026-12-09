@@ -163,6 +163,7 @@ def normalise(pr: dict[str, Any], me: str) -> RemoteItem:
         "author": author,
         "assignees": assignees,
         "reviewers": reviewers,
+        "requested": requested,  # after an approval, a re-request
         "role": roles,
         "me": me,
         "draft": bool(pr.get("isDraft")),

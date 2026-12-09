@@ -180,6 +180,13 @@ class ActionTests(StoreCase):
             ],
         )
 
+    def test_an_approved_review_has_no_actions(self) -> None:
+        reviewing = {"role": ["reviewer"], "author": "ian", "pipeline": "failed"}
+        rem.write(self.store, NH, GITLAB, mr(1, **reviewing, approved_by=["laura"]))
+        self.assertEqual(self.kinds(), [])
+        rem.write(self.store, NH, GITLAB, mr(1, **reviewing, head_sha="def"))
+        self.assertEqual(self.kinds(), [("group/repo!1", "review_mr")])
+
     def test_tasks_and_the_ledger(self) -> None:
         item, _ = rem.write(
             self.store, NH, LINEAR, ticket("QA-1", status_type="started")

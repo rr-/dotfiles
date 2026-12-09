@@ -263,7 +263,7 @@ def work_actions(
     events = rem.history(store, [row["id"] for row, _, _, _ in found])
     actions: list[WorkAction] = []
     for row, b, _, _ in found:
-        if not b.live and row["kind"] == "mr":
+        if row["kind"] == "mr" and (not b.live or b.reviewed):
             continue
         own: list[WorkAction] = []
         if row["kind"] == "mr":
