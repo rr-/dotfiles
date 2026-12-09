@@ -154,14 +154,14 @@ c-web() { _codex-account web danger-full-access "$@" }
 
 claude-nh() {
     export CLAUDE_CONFIG_DIR=~/.claude-nh
-    claude ${@}
+    claude "$@"
 }
 claude-wpp() {
-    CLAUDE_CONFIG_DIR=~/.claude-wpp claude ${@}
+    CLAUDE_CONFIG_DIR=~/.claude-wpp claude "$@"
 }
 claude-personal() {
     export CLAUDE_CONFIG_DIR=~/.claude
-    claude ${@}
+    claude "$@"
 }
 
 ai_cr() {
