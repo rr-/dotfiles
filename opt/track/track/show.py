@@ -20,7 +20,8 @@ def mr_line(remote: dict[str, Any], state: str) -> str:
     if remote.get("pipeline"):
         parts.append(f"pipeline {remote['pipeline']}")
     parts.append(
-        f"approvals {given}/{required}" + (" ✓" if remote.get("approved") else "")
+        f"approvals {given}/{required}"
+        + (" ✓" if remote.get("approved") and states.human_approvals(remote) else "")
     )
     parts.append(
         f"{remote.get('threads_on_me', 0)} threads on you"

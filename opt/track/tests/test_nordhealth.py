@@ -129,7 +129,13 @@ class ActionTests(StoreCase):
             self.store,
             NH,
             GITLAB,
-            mr(3, approved=True, approvals_left=0, source_branch="c"),
+            mr(
+                3,
+                approved=True,
+                approvals_left=0,
+                approved_by=["heikki"],
+                source_branch="c",
+            ),
         )
         rem.write(
             self.store,
@@ -186,6 +192,13 @@ class ActionTests(StoreCase):
         self.assertEqual(self.kinds(), [])
         rem.write(self.store, NH, GITLAB, mr(1, **reviewing, head_sha="def"))
         self.assertEqual(self.kinds(), [("group/repo!1", "review_mr")])
+
+    def test_no_merge_without_a_human_approval(self) -> None:
+        zero = {"approved": True, "approvals_left": 0, "approvals": [0, 0]}
+        rem.write(self.store, NH, GITLAB, mr(1, **zero, approved_by=["laura"]))
+        self.assertNotIn(("group/repo!1", "merge_mr"), self.kinds())
+        rem.write(self.store, NH, GITLAB, mr(1, **zero, approved_by=["heikki"]))
+        self.assertEqual(self.kinds(), [("group/repo!1", "merge_mr")])
 
     def test_tasks_and_the_ledger(self) -> None:
         item, _ = rem.write(
@@ -246,6 +259,11 @@ class NudgeTests(StoreCase):
 
     def test_merge_check(self) -> None:
         rem.write(self.store, NH, GITLAB, mr(approved=True))
+        self.assertIn(
+            "no approval from a human reviewer yet",
+            nh.merge_check(rem.need(self.store, "!12")),
+        )
+        rem.write(self.store, NH, GITLAB, mr(approved=True, approved_by=["heikki"]))
         reasons = nh.merge_check(rem.need(self.store, "!12"))
         self.assertEqual(len(reasons), 1)
         self.assertIn("Conventional Commits", reasons[0])

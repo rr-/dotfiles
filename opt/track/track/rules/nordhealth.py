@@ -221,7 +221,8 @@ def mr_actions(store: Store, row: sqlite3.Row) -> list[WorkAction]:
         given, required = [*(remote.get("approvals") or []), 0, 0][:2]
         left = max(0, required - given)
     draft = remote.get("draft") or row["state"] == "draft"
-    if not draft and pipeline == "success" and left > 0:
+    humans = states.human_approvals(remote)
+    if not draft and pipeline == "success" and (left > 0 or not humans):
         found = route(store, row)
         reviewers = remote.get("reviewers") or []
         if found.error:
@@ -246,7 +247,13 @@ def mr_actions(store: Store, row: sqlite3.Row) -> list[WorkAction]:
                     "chase_reviewer",
                     f"Chase @{first}, never pinged, {days}d",
                 )
-    if not out and row["state"] == "open" and left == 0 and pipeline == "success":
+    if (
+        not out
+        and row["state"] == "open"
+        and left == 0
+        and humans
+        and pipeline == "success"
+    ):
         add("merge", "merge_mr", "Ready to merge")
     return out
 
@@ -419,6 +426,8 @@ def merge_check(row: sqlite3.Row) -> list[str]:
         reasons.append("unresolved discussion(s)")
     if not remote.get("approved"):
         reasons.append("approval(s) still required")
+    elif not states.human_approvals(remote):
+        reasons.append("no approval from a human reviewer yet")
     if remote.get("pipeline") != "success":
         reasons.append(
             f"pipeline is {remote.get('pipeline') or 'missing'}, not success"

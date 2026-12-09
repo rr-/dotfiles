@@ -210,6 +210,17 @@ roles, author > assignee > reviewer > mentioned. With no role, it is
 the user, `mentioned` when a thread waits on the user, else `linked`: a
 change request found only through a link to a ticket is not the user's.
 
+**Approved means a human approved.** The forge's `approved` (GitLab's
+`approvals_left` 0, GitHub's review decision) is necessary but not
+enough: track also wants one approval from someone other than the user
+who is not a bot (`state.human_approvals`). Bots are GitLab project and
+group token users (`project_N_bot…`, `group_N_bot…`), GitHub apps
+(`[bot]`, `app/`, a `Bot` reviewer) and the connector's `bots` list. A
+project that requires no approvals therefore never offers a merge on its
+own: with reviewers the MR waits on them (`other·review`), without it is
+`user·reviewer`, "no reviewer yet: ask someone". The nordhealth rules
+apply the same floor to `merge_mr` and `track_merge_check`.
+
 `state.resolve_mr`, first match:
 
 | relation | resolves to |
@@ -218,7 +229,7 @@ change request found only through a link to a ticket is not the user's.
 | linked; mentioned with nothing waiting | `none·linked`: dim, under its ticket, never counted |
 | mentioned | `user·reply` |
 | reviewer | a thread on the user → `user·reply`; the user approved and is asked again (GitHub) → `user·review`; the user approved and mentioned themself → `other·author`; the user approved → `other·reviewed`; draft → `other·draft`; else `user·review` |
-| author, assignee | threads on the user → `user·reply`; changes requested → `user·reply`; pipeline failed → `user·ci`; conflicts → `user·conflict`; merge queued or auto-merge → `agent·merging`; pipeline running → `agent·ci`; approved and green → `user·merge`; cannot merge → `other·maintainers`; an open nudge → `other·nudge`; an open task → `user·task`; draft → `user·draft`; a manual job → `user·manual`; reviewers set → `other·review`; else `user·reviewer` |
+| author, assignee | threads on the user → `user·reply`; changes requested → `user·reply`; pipeline failed → `user·ci`; conflicts → `user·conflict`; merge queued or auto-merge → `agent·merging`; pipeline running → `agent·ci`; approved, with a human approval, and green → `user·merge`; cannot merge → `other·maintainers`; an open nudge → `other·nudge`; an open task → `user·task`; draft → `user·draft`; a manual job → `user·manual`; reviewers set → `other·review`; else `user·reviewer` |
 
 A message of the user's waiting on an agent turns any remote item
 `agent·reply` until an agent answers.
@@ -375,12 +386,14 @@ A connector is one account on one service, tied to one identity, in
 | `discover` | what to pull in: `authored`, `assigned`, `review_requested`, `label:NAME` |
 | `keys` | a regex for ticket keys, used to link MRs to tickets |
 | `host`, `org`, `repos`, `routing` | server; GitHub scope; GitLab code-owner data for reviewer routing |
+| `bots` | logins whose approval never counts as a human's (5.3) |
 
 Each adapter (`track/adapters/`) fetches what changed since its cursor
 and hands back items in one shape. A change request: `state` (open,
 draft, merged, closed), `pipeline`, `approvals`, `approved`,
 `threads_open`, `threads_on_me`, `mergeable`, `conflicts`,
-`merge_queued`, branches, url, author, reviewers, `approved_by`, `role`,
+`merge_queued`, branches, url, author, reviewers, `approved_by`, `bots`
+(the approvers that are bots), `role`,
 `me`, and manual jobs. A ticket: status, `status_type`, assignee,
 `mine`, labels, project, parent.
 

@@ -296,7 +296,19 @@ class StateTests(StoreCase):
             ({"conflicts": True}, ("user", "conflict")),
             ({"merge_queued": True}, ("agent", "merging")),
             ({"pipeline": "running"}, ("agent", "ci")),
-            ({"approved": True}, ("user", "merge")),
+            ({"approved": True, "approved_by": ["heikki"]}, ("user", "merge")),
+            # The forge requires none: track still wants a human approval.
+            ({"approved": True}, ("other", "review")),
+            ({"approved": True, "reviewers": []}, ("user", "reviewer")),
+            ({"approved": True, "approved_by": ["laura"]}, ("other", "review")),
+            (
+                {"approved": True, "approved_by": ["project_42_bot_3f9a1c"]},
+                ("other", "review"),
+            ),
+            (
+                {"approved": True, "approved_by": ["renovate"], "bots": ["renovate"]},
+                ("other", "review"),
+            ),
             ({"state": "draft", "reviewers": []}, ("user", "draft")),
             ({}, ("other", "review")),
             ({"reviewers": []}, ("user", "reviewer")),
@@ -337,6 +349,16 @@ class StateTests(StoreCase):
         for fields, want in cases:
             got = self.state_of(**fields)
             self.assertEqual((got.word, got.reason), want, fields)
+
+    def test_no_human_approval_never_merges(self) -> None:
+        got = self.state_of(approved=True, approvals_left=0, approved_by=[])
+        self.assertEqual(got.why, "waiting on @heikki to review")
+        self.assertEqual(states.actions_of(got), ())
+        got = self.state_of(
+            approved=True, reviewers=[], approved_by=["dependabot[bot]"]
+        )
+        self.assertEqual(got.why, "no reviewer yet: ask someone")
+        self.assertNotIn("merge", [a.verb for a in states.actions_of(got)])
 
     def test_events_nudge_task_and_addressing(self) -> None:
         data = mr(reviewers=[])

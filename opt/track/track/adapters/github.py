@@ -36,7 +36,7 @@ PR_FIELDS = """
   reviewRequests(first: 20) {
     nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
   }
-  latestReviews(first: 20) { nodes { author { login } state } }
+  latestReviews(first: 20) { nodes { author { login __typename } state } }
   mergeQueueEntry { state }
   autoMergeRequest { enabledAt }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -72,7 +72,9 @@ CHECKS = {
 }
 
 
-def normalise(pr: dict[str, Any], me: str) -> RemoteItem:
+def normalise(
+    pr: dict[str, Any], me: str, bots: frozenset[str] = frozenset()
+) -> RemoteItem:
     repo = pr["repository"]["nameWithOwner"]
     author = (pr.get("author") or {}).get("login", "")
     assignees = [a["login"] for a in (pr.get("assignees") or {}).get("nodes") or []]
@@ -87,6 +89,11 @@ def normalise(pr: dict[str, Any], me: str) -> RemoteItem:
         for r in reviews
         if r.get("state") == "APPROVED"
     ]
+    bots = bots | {
+        (r.get("author") or {}).get("login", "")
+        for r in reviews
+        if (r.get("author") or {}).get("__typename") == "Bot"
+    }
     reviewers = list(
         dict.fromkeys(
             [*requested, *((r.get("author") or {}).get("login", "") for r in reviews)]
@@ -149,6 +156,7 @@ def normalise(pr: dict[str, Any], me: str) -> RemoteItem:
         "approved": decision in ("APPROVED", None) and can_merge,
         "can_merge": can_merge,
         "approved_by": approved_by,
+        "bots": sorted(bots & set(approved_by)),
         "changes_requested": decision == "CHANGES_REQUESTED" and mine,
         "threads_open": sum(not t["resolved"] for t in found),
         "threads_on_me": waiting,
@@ -196,6 +204,7 @@ class Adapter:
         self.discover = list(connector.options.get("discover") or WAYS)
         self.org = connector.options.get("org", "")
         self.repos = list(connector.options.get("repos") or [])
+        self.bots = frozenset(connector.options.get("bots") or [])
         self.started = datetime.datetime.now(datetime.UTC)
 
     def query(self, text: str, variables: dict[str, Any]) -> dict[str, Any]:
@@ -247,7 +256,7 @@ class Adapter:
                 for pr in search.get("nodes") or []:
                     if not pr or "number" not in pr:
                         continue
-                    item = normalise(pr, me)
+                    item = normalise(pr, me, self.bots)
                     if item.ext_key not in seen:
                         seen.add(item.ext_key)
                         yield item
@@ -269,7 +278,7 @@ class Adapter:
         data = self.query(ONE, {"owner": owner, "name": name, "number": int(number)})
         pr = (data.get("repository") or {}).get("pullRequest")
         me = (data.get("viewer") or {}).get("login", "")
-        return normalise(pr, me) if pr else None
+        return normalise(pr, me, self.bots) if pr else None
 
     # Writes: only the live view's run actions call these, after the
     # user's y, and only through a connector with access = "write".

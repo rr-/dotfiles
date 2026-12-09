@@ -285,6 +285,23 @@ class GitHubTests(unittest.TestCase):
         )
         self.assertEqual(asked.mr["role"], ["reviewer"])
         self.assertEqual(asked.mr["requested"], ["rr-"])
+        bot = github.normalise(
+            {
+                **PR,
+                "latestReviews": {
+                    "nodes": [
+                        {
+                            "author": {"login": "app", "__typename": "Bot"},
+                            "state": "APPROVED",
+                        },
+                        {"author": {"login": "ana"}, "state": "APPROVED"},
+                    ]
+                },
+            },
+            "rr-",
+            frozenset({"ana"}),
+        )
+        self.assertEqual(bot.mr["bots"], ["ana", "app"])
         self.assertEqual(
             (asked.mr["approved"], asked.mr["merge_queued"]), (False, True)
         )

@@ -22,6 +22,7 @@ uses: NOW, the project view, the tallies, text, show and the MCP tools.
 from __future__ import annotations
 
 import datetime
+import re
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -220,6 +221,22 @@ def messaged(found: State, thread: dict[str, Any] | None) -> State:
     return State(Word.AGENT, "reply", "your message waits on an agent", since)
 
 
+# GitLab project and group access-token bots, GitHub apps.
+BOT = re.compile(r"^(project|group)_\d+_bot|\[bot\]$|^app/", re.IGNORECASE)
+
+
+def human_approvals(remote: dict[str, Any]) -> list[str]:
+    """Who approved it, less the user and bots: the floor track sets on top
+    of the forge's own rules, which may require no approval at all."""
+    me = remote.get("me") or ""
+    bots = set(remote.get("bots") or [])
+    return [
+        name
+        for name in remote.get("approved_by") or []
+        if name and name != me and name not in bots and not BOT.search(name)
+    ]
+
+
 def relation(remote: dict[str, Any]) -> str:
     """The user's part in a change request: author > assignee > reviewer >
     mentioned; found only through a link to a ticket, linked."""
@@ -282,7 +299,12 @@ def resolve_mr(
         return State(Word.AGENT, "merging", why, since)
     if pipeline in IN_FLIGHT:
         return State(Word.AGENT, "ci", f"pipeline {pipeline}", since)
-    if state == "open" and remote.get("approved") and pipeline in ("success", ""):
+    if (
+        state == "open"
+        and remote.get("approved")
+        and human_approvals(remote)
+        and pipeline in ("success", "")
+    ):
         return State(Word.USER, "merge", "approved, green: merge", since)
     if remote.get("can_merge") is False and state == "open":
         return State(Word.OTHER, "maintainers", "waiting on the maintainers", since)
@@ -299,8 +321,9 @@ def resolve_mr(
         return State(Word.USER, "manual", "a manual job waits", since)
     reviewers = [r for r in remote.get("reviewers") or [] if r != me]
     if reviewers:
-        return State(Word.OTHER, "review", f"waiting on {handles(reviewers)}", since)
-    return State(Word.USER, "reviewer", "no reviewer yet", since)
+        why = f"waiting on {handles(reviewers)} to review"
+        return State(Word.OTHER, "review", why, since)
+    return State(Word.USER, "reviewer", "no reviewer yet: ask someone", since)
 
 
 def resolve_ticket(

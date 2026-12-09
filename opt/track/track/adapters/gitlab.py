@@ -150,6 +150,7 @@ class Adapter:
         self.http = Client({"PRIVATE-TOKEN": token}, request, deadline)
         self.discover = list(connector.options.get("discover") or SCOPES)
         self.routing = bool(connector.options.get("routing"))
+        self.bots = set(connector.options.get("bots") or [])
         self.workers = int(connector.options.get("workers", 4))
         self.started = utc_now()
         self.user: dict[str, Any] | None = None
@@ -278,6 +279,7 @@ class Adapter:
             "approved": left == 0,
             "approvals_left": left,
             "approved_by": approved_by,
+            "bots": sorted(self.bots & set(approved_by)),
             "threads_open": sum(not t["resolved"] for t in talk["threads"]),
             "threads_on_me": on_me(talk["threads"], me, mine),
             "threads": [t for t in talk["threads"] if not t["resolved"]],
