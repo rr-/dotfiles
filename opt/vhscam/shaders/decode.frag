@@ -38,11 +38,18 @@ void main() {
         q += w * s * sin(phase);
     }
     // The static goes on the luma only, so the background keeps its
-    // colour under it, like a weak signal. Only when it covers nearly
-    // everything does the colour killer mute the chroma, or the static
-    // would carry the ghost of the room's colours.
+    // colour under it, like a weak signal. It is blended in overlay
+    // mode, so the room's shapes and shading still show through the
+    // grain. Only when it covers nearly everything does the colour
+    // killer mute the chroma, or the static would carry the ghost of the
+    // room's colours.
     float back = 1.0 - texelFetch(composite, ivec2(x, line), 0).g;
-    y = mix(y, tape_static(gl_FragCoord.xy), static_opacity * back);
+    float base = clamp(y, 0.0, 1.0);
+    float s = clamp(tape_static(gl_FragCoord.xy), 0.0, 1.0);
+    float overlay = base < 0.5
+        ? 2.0 * base * s
+        : 1.0 - 2.0 * (1.0 - base) * (1.0 - s);
+    y = mix(y, overlay, static_opacity * back);
     float kill = back * smoothstep(0.6, 1.0, static_opacity);
     // Twelve samples' worth of weight; demodulating halves the amplitude.
     float gain = mix(1.0, killer, kill) / 6.0;
