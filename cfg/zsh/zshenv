@@ -84,7 +84,7 @@ bsub() {
         plugin_requirements+=(--with-requirements "$requirements")
     done
     PYTHONPATH=~/work/priv/bubblesub2 uv run --quiet --frozen \
-        --project ~/work/priv/bubblesub2 --extra qt --extra spell \
+        --project ~/work/priv/bubblesub2 --extra qt --extra spell --extra furigana \
         "${plugin_requirements[@]}" python -m bubblesub2_qt "$@"
 }
 alias rg='rg -.'
