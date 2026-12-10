@@ -290,6 +290,22 @@ class RangeTests(RepoTest):
         _, commits = self.diff()
         self.assertEqual([c.subject for c in commits], ["Add b"])
 
+    def test_a_pure_rename_does_not_swallow_the_next_commit(self) -> None:
+        git(self.repo, "mv", "a.txt", "renamed.txt")
+        git(self.repo, "commit", "-qm", "Rename a")
+        self.write("c.txt", ["c"])
+        git(self.repo, "add", "c.txt")
+        git(self.repo, "commit", "-qm", "Add c")
+        files, commits = self.diff()
+        self.assertEqual(
+            [c.subject for c in commits],
+            ["Add two lines", "Rename a", "Add c"],
+        )
+        self.assertEqual(
+            [(f.new_path, commits[f.commit].subject) for f in files][1:],
+            [("renamed.txt", "Rename a"), ("c.txt", "Add c")],
+        )
+
 
 class StoreTests(RepoTest):
     def test_later_lines_update_and_bad_lines_are_skipped(self) -> None:

@@ -304,6 +304,10 @@ def parse_diff(text: str) -> tuple[list[FileDiff], list[Commit]]:
             state = "hunk" if old_left or new_left else "between"
             continue
 
+        # A file with no hunks, such as a pure rename, leaves the header
+        # state on; the next commit's header still opens a new commit.
+        if state == "header" and COMMIT_RE.match(line):
+            state = "between"
         if state != "header":
             preamble.append(line)
             continue
