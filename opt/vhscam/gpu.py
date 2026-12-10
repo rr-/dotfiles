@@ -142,15 +142,21 @@ class GpuVhs:
         self.decoded.repeat_x = self.decoded.repeat_y = False
         self.decoded.filter = (moderngl.LINEAR, moderngl.LINEAR)
         self.history = []
-        self.decoded_fbs = []
         for _ in range(HISTORY_FRAMES):
             tex = ctx.texture(SIGNAL_SIZE, 4, dtype="f4")
             tex.repeat_x = tex.repeat_y = False
             tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
             self.history.append(tex)
-            self.decoded_fbs.append(
-                ctx.framebuffer(color_attachments=[self.decoded, tex])
+        # The pickup tube's held charge, read from the last frame while
+        # written for this one.
+        self.tube = [ctx.texture(SIGNAL_SIZE, 4, dtype="f4") for _ in range(2)]
+        self.decoded_fbs = {
+            (h, t): ctx.framebuffer(
+                color_attachments=[self.decoded, hist, tube]
             )
+            for h, hist in enumerate(self.history)
+            for t, tube in enumerate(self.tube)
+        }
         # Motion per block and the moshed picture, each read from the
         # last frame while written for this one.
         motion_size = tuple(s // MOTION_BLOCK for s in SIGNAL_SIZE)
@@ -281,6 +287,7 @@ class GpuVhs:
             history=1,
             echo_near=2,
             echo_far=3,
+            last_tube=4,
         )
         self.composite.use(0)
         past = [
@@ -288,7 +295,8 @@ class GpuVhs:
         ]
         for unit, tex in enumerate(past, start=1):
             tex.use(unit)
-        self._draw("decode", self.decoded_fbs[n % HISTORY_FRAMES])
+        self.tube[(n + 1) % 2].use(4)
+        self._draw("decode", self.decoded_fbs[n % HISTORY_FRAMES, n % 2])
 
         self._set(
             self.passes["tape"],
