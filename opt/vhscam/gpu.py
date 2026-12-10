@@ -27,6 +27,11 @@ SIGNAL_SIZE = (720, 480)
 # The shader passes in the order they run.
 PASSES = ("encode", "decode", "tape", "present")
 
+# How many frames back the two echoes of a moving person are, and how
+# many past frames are kept for them.
+ECHO_DELAYS = (4, 10)
+HISTORY_FRAMES = max(ECHO_DELAYS) + 1
+
 # Luma and chroma blur in samples for each tape speed: the longer the
 # tape plays, the less of the picture it keeps.
 TAPE_SPEEDS = {"sp": (1.0, 3.5), "lp": (1.5, 4.5), "ep": (2.1, 6.0)}
@@ -126,14 +131,15 @@ class GpuVhs:
         self.composite, self.composite_fb = target(
             SIGNAL_SIZE, 2, "f4", linear=False
         )
-        # The picture before the static, for ghosting; one is read while
-        # the other is written, and they swap every frame.
+        # The last few frames' pictures before the static, with the
+        # person's mask, for the colour lag and the echoes. Each frame
+        # writes the oldest one.
         self.decoded = ctx.texture(SIGNAL_SIZE, 4, dtype="f2")
         self.decoded.repeat_x = self.decoded.repeat_y = False
         self.decoded.filter = (moderngl.LINEAR, moderngl.LINEAR)
         self.history = []
         self.decoded_fbs = []
-        for _ in range(2):
+        for _ in range(HISTORY_FRAMES):
             tex = ctx.texture(SIGNAL_SIZE, 4, dtype="f4")
             tex.repeat_x = tex.repeat_y = False
             tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
@@ -231,7 +237,8 @@ class GpuVhs:
         if osd is not None:
             self.osd.write(osd)
 
-        shared = dict(frame=self.frame, time=t, sig_size=SIGNAL_SIZE)
+        n = self.frame
+        shared = dict(frame=n, time=t, sig_size=SIGNAL_SIZE)
         self.frame += 1
 
         encode = self.passes["encode"]
@@ -261,11 +268,16 @@ class GpuVhs:
             killer=look.killer,
             static_opacity=look.static_opacity,
             history=1,
+            echo_near=2,
+            echo_far=3,
         )
         self.composite.use(0)
-        read = self.frame % 2
-        self.history[1 - read].use(1)
-        self._draw("decode", self.decoded_fbs[read])
+        past = [
+            self.history[(n - d) % HISTORY_FRAMES] for d in (1, *ECHO_DELAYS)
+        ]
+        for unit, tex in enumerate(past, start=1):
+            tex.use(unit)
+        self._draw("decode", self.decoded_fbs[n % HISTORY_FRAMES])
 
         self._set(
             self.passes["tape"],

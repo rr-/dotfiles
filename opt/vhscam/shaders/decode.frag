@@ -10,12 +10,21 @@ uniform float phase_noise;   // radians, a hue wobble per line
 uniform float killer;        // chroma left under fully opaque static
 uniform float static_opacity;  // how much static covers the background
 uniform sampler2D history;   // the last frame's picture, before the static
+uniform sampler2D echo_near;  // the picture a few frames back
+uniform sampler2D echo_far;   // the picture further back
 
 // Colour lag: how much of the last frame's colour lingers where the
 // picture moves, 0 to 1, and how many samples the trail slides each
 // frame.
-const float CHROMA_LAG = 0.93;
+const float CHROMA_LAG = 0.0;
 const float CHROMA_LAG_DRIFT = 1.5;
+
+// Echoes: sharp copies of the person from a few frames back, left
+// where they were and no longer are, each with its own tint (I, Q).
+const float ECHO_NEAR = 0.6;
+const float ECHO_FAR = 0.35;
+const vec2 ECHO_NEAR_TINT = vec2(0.15, 0.12);
+const vec2 ECHO_FAR_TINT = vec2(-0.15, -0.04);
 
 layout(location = 0) out vec4 yiq;
 layout(location = 1) out vec4 clean;
@@ -58,14 +67,14 @@ void main() {
     vec2 prev = frame == 0u ? now.yz : texture(history, back_uv).yz;
     float moved = smoothstep(0.01, 0.06, length(now.yz - prev));
     vec2 iq = mix(now.yz, prev, CHROMA_LAG * moved);
-    clean = vec4(now.x, iq, 1.0);
+    float back = 1.0 - texelFetch(composite, ivec2(x, line), 0).g;
+    clean = vec4(now.x, iq, 1.0 - back);
     // The static goes on the luma only, so the background keeps its
     // colour under it, like a weak signal. It is blended in overlay
     // mode, so the room's shapes and shading still show through the
     // grain. Only when it covers nearly everything does the colour
     // killer mute the chroma, or the static would carry the ghost of the
     // room's colours.
-    float back = 1.0 - texelFetch(composite, ivec2(x, line), 0).g;
     float base = clamp(y, 0.0, 1.0);
     float s = clamp(tape_static(gl_FragCoord.xy), 0.0, 1.0);
     float overlay = base < 0.5
@@ -73,5 +82,19 @@ void main() {
         : 1.0 - 2.0 * (1.0 - base) * (1.0 - s);
     y = mix(y, overlay, static_opacity * back);
     float kill = back * smoothstep(0.6, 1.0, static_opacity);
-    yiq = vec4(y, iq * mix(1.0, killer, kill), 1.0);
+    iq *= mix(1.0, killer, kill);
+
+    // The echoes go over the static, the far one first, and only where
+    // the person was then and is not now, so they trail behind a moving
+    // hand and never cover it.
+    vec4 far = texelFetch(echo_far, ivec2(x, line), 0);
+    float w = ECHO_FAR * far.a * back;
+    y = mix(y, far.x, w);
+    iq = mix(iq, far.yz + ECHO_FAR_TINT, w);
+    vec4 near = texelFetch(echo_near, ivec2(x, line), 0);
+    w = ECHO_NEAR * near.a * back;
+    y = mix(y, near.x, w);
+    iq = mix(iq, near.yz + ECHO_NEAR_TINT, w);
+
+    yiq = vec4(y, iq, 1.0);
 }
