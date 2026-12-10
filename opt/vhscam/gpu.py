@@ -8,18 +8,15 @@ Only the background mask is worked out on the CPU.
 
 import datetime as dt
 import math
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
 import moderngl
 import numpy as np
 from osd import Overlay
+from pipeline import ShaderPipeline
 from segment import SIZE as MASK_SIZE
 from segment import Segmenter
-
-SHADERS = Path(__file__).resolve().parent / "shaders"
 
 # Samples per line and lines per frame of the simulated signal.
 SIGNAL_SIZE = (720, 480)
@@ -97,14 +94,7 @@ class Look:
         )
 
 
-def create_context() -> moderngl.Context:
-    try:
-        return moderngl.create_standalone_context(backend="egl", require=330)
-    except Exception:
-        return moderngl.create_standalone_context(require=330)
-
-
-class GpuVhs:
+class GpuVhs(ShaderPipeline):
     def __init__(
         self,
         out_size: tuple[int, int],
@@ -112,25 +102,14 @@ class GpuVhs:
         look: Look,
         tape: str,
     ):
+        super().__init__(PASSES)
+        ctx = self.ctx
+        target = self.target
         self.out_size = out_size
         self.look = look
-        self.ctx = ctx = create_context()
         self.segmenter = Segmenter() if static else None
         self.overlay = Overlay(out_size, label=tape.upper())
         self.frame = 0
-
-        self.passes: dict[str, moderngl.Program] = {}
-        self.vaos: dict[str, moderngl.VertexArray] = {}
-        self.shader_stamp = self._shader_stamp()
-        self.shader_check = 0.0
-        self._load_shaders()
-
-        def target(size, components, dtype, linear=True):
-            tex = ctx.texture(size, components, dtype=dtype)
-            tex.repeat_x = tex.repeat_y = False
-            f = moderngl.LINEAR if linear else moderngl.NEAREST
-            tex.filter = (f, f)
-            return tex, ctx.framebuffer(color_attachments=[tex])
 
         self.composite, self.composite_fb = target(
             SIGNAL_SIZE, 2, "f4", linear=False
@@ -167,83 +146,16 @@ class GpuVhs:
         self.taped, self.taped_fb = target(SIGNAL_SIZE, 4, "f2")
         self.out, self.out_fb = target(out_size, 4, "f1")
 
-        self.camera = None
         self.mask = ctx.texture(MASK_SIZE, 1, dtype="f4")
         self.mask.repeat_x = self.mask.repeat_y = False
         self.mask.write(np.ones(MASK_SIZE[::-1], np.float32))
         self.osd = ctx.texture(out_size, 4, alignment=1)
         self.osd.repeat_x = self.osd.repeat_y = False
 
-    def _shader_stamp(self) -> tuple[tuple[str, int], ...]:
-        return tuple(
-            (path.name, path.stat().st_mtime_ns)
-            for path in sorted(SHADERS.iterdir())
-        )
-
-    def _load_shaders(self) -> None:
-        """Compile every pass; raises and keeps the old ones on an error."""
-        ctx = self.ctx
-        vert = (SHADERS / "quad.vert").read_text()
-        common = (SHADERS / "common.glsl").read_text()
-        passes = {}
-        try:
-            for name in PASSES:
-                frag = (SHADERS / f"{name}.frag").read_text()
-                source = f"#version 330\n{common}\n#line 1\n{frag}"
-                passes[name] = ctx.program(
-                    vertex_shader=vert, fragment_shader=source
-                )
-        except Exception:
-            for prog in passes.values():
-                prog.release()
-            raise
-        for vao in self.vaos.values():
-            vao.release()
-        for prog in self.passes.values():
-            prog.release()
-        self.passes = passes
-        self.vaos = {
-            name: ctx.vertex_array(prog, []) for name, prog in passes.items()
-        }
-
-    def _reload_shaders(self, t: float) -> None:
-        """Recompile the shaders when a file under shaders/ changes."""
-        if t - self.shader_check < 0.5:
-            return
-        self.shader_check = t
-        try:
-            stamp = self._shader_stamp()
-        except OSError:
-            return  # an editor swapping the file in; try next time
-        if stamp == self.shader_stamp:
-            return
-        self.shader_stamp = stamp
-        try:
-            self._load_shaders()
-        except Exception as e:
-            print(f"vhscam: shaders not reloaded: {e}", file=sys.stderr)
-        else:
-            print("vhscam: shaders reloaded", file=sys.stderr)
-
-    def _set(self, prog: moderngl.Program, **values) -> None:
-        # Uniforms a shader does not use are compiled away; skip those.
-        for name, value in values.items():
-            if name in prog:
-                prog[name].value = value
-
-    def _upload_camera(self, frame_bgr: np.ndarray) -> None:
-        h, w = frame_bgr.shape[:2]
-        if self.camera is None or self.camera.size != (w, h):
-            if self.camera is not None:
-                self.camera.release()
-            self.camera = self.ctx.texture((w, h), 3, alignment=1)
-            self.camera.repeat_x = self.camera.repeat_y = False
-        self.camera.write(np.ascontiguousarray(frame_bgr))
-
     def __call__(self, frame_bgr: np.ndarray, t: float) -> np.ndarray:
         look = self.look
-        self._reload_shaders(t)
-        self._upload_camera(frame_bgr)
+        self.reload_shaders(t)
+        self.upload_camera(frame_bgr)
         if self.segmenter is not None:
             small = cv2.resize(
                 frame_bgr, MASK_SIZE, interpolation=cv2.INTER_AREA
@@ -258,9 +170,8 @@ class GpuVhs:
         shared = dict(frame=n, time=t, sig_size=SIGNAL_SIZE)
         self.frame += 1
 
-        encode = self.passes["encode"]
-        self._set(
-            encode,
+        self.set(
+            "encode",
             **shared,
             camera=0,
             mask=1,
@@ -274,10 +185,10 @@ class GpuVhs:
         self.camera.use(0)
         self.mask.use(1)
         self.osd.use(2)
-        self._draw("encode", self.composite_fb)
+        self.draw("encode", self.composite_fb)
 
-        self._set(
-            self.passes["decode"],
+        self.set(
+            "decode",
             **shared,
             composite=0,
             phase_error=look.phase_error,
@@ -296,10 +207,10 @@ class GpuVhs:
         for unit, tex in enumerate(past, start=1):
             tex.use(unit)
         self.tube[(n + 1) % 2].use(4)
-        self._draw("decode", self.decoded_fbs[n % HISTORY_FRAMES, n % 2])
+        self.draw("decode", self.decoded_fbs[n % HISTORY_FRAMES, n % 2])
 
-        self._set(
-            self.passes["tape"],
+        self.set(
+            "tape",
             **shared,
             yiq=0,
             luma_sigma=look.luma_sigma,
@@ -316,8 +227,8 @@ class GpuVhs:
             snow=look.snow,
         )
         now, last = n % 2, (n + 1) % 2
-        self._set(
-            self.passes["motion"],
+        self.set(
+            "motion",
             **shared,
             current=0,
             previous=1,
@@ -326,10 +237,10 @@ class GpuVhs:
         self.history[n % HISTORY_FRAMES].use(0)
         self.history[(n - 1) % HISTORY_FRAMES].use(1)
         self.motion[last][0].use(2)
-        self._draw("motion", self.motion[now][1])
+        self.draw("motion", self.motion[now][1])
 
-        self._set(
-            self.passes["mosh"],
+        self.set(
+            "mosh",
             **shared,
             picture=0,
             last_mosh=1,
@@ -338,13 +249,13 @@ class GpuVhs:
         self.decoded.use(0)
         self.moshed[last][0].use(1)
         self.motion[now][0].use(2)
-        self._draw("mosh", self.moshed[now][1])
+        self.draw("mosh", self.moshed[now][1])
 
         self.moshed[now][0].use(0)
-        self._draw("tape", self.taped_fb)
+        self.draw("tape", self.taped_fb)
 
-        self._set(
-            self.passes["present"],
+        self.set(
+            "present",
             **shared,
             tape=0,
             out_size=self.out_size,
@@ -352,12 +263,6 @@ class GpuVhs:
             vignette=look.vignette,
         )
         self.taped.use(0)
-        self._draw("present", self.out_fb)
+        self.draw("present", self.out_fb)
 
-        w, h = self.out_size
-        data = self.out_fb.read(components=3, alignment=1)
-        return np.frombuffer(data, np.uint8).reshape(h, w, 3)
-
-    def _draw(self, name: str, fb: moderngl.Framebuffer) -> None:
-        fb.use()
-        self.vaos[name].render(moderngl.TRIANGLES, vertices=3)
+        return self.read(self.out_fb, self.out_size)
