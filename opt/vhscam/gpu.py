@@ -25,7 +25,11 @@ SHADERS = Path(__file__).resolve().parent / "shaders"
 SIGNAL_SIZE = (720, 480)
 
 # The shader passes in the order they run.
-PASSES = ("encode", "decode", "tape", "present")
+PASSES = ("encode", "decode", "motion", "mosh", "tape", "present")
+
+# Samples on the side of a block the motion is found for; motion.frag
+# has the same.
+MOTION_BLOCK = 16
 
 # How many frames back the two echoes of a moving person are, and how
 # many past frames are kept for them.
@@ -147,6 +151,13 @@ class GpuVhs:
             self.decoded_fbs.append(
                 ctx.framebuffer(color_attachments=[self.decoded, tex])
             )
+        # Motion per block and the moshed picture, each read from the
+        # last frame while written for this one.
+        motion_size = tuple(s // MOTION_BLOCK for s in SIGNAL_SIZE)
+        self.motion = [
+            target(motion_size, 4, "f4", linear=False) for _ in range(2)
+        ]
+        self.moshed = [target(SIGNAL_SIZE, 4, "f2") for _ in range(2)]
         self.taped, self.taped_fb = target(SIGNAL_SIZE, 4, "f2")
         self.out, self.out_fb = target(out_size, 4, "f1")
 
@@ -296,7 +307,32 @@ class GpuVhs:
             chroma_loss=look.chroma_loss,
             snow=look.snow,
         )
+        now, last = n % 2, (n + 1) % 2
+        self._set(
+            self.passes["motion"],
+            **shared,
+            current=0,
+            previous=1,
+            last_motion=2,
+        )
+        self.history[n % HISTORY_FRAMES].use(0)
+        self.history[(n - 1) % HISTORY_FRAMES].use(1)
+        self.motion[last][0].use(2)
+        self._draw("motion", self.motion[now][1])
+
+        self._set(
+            self.passes["mosh"],
+            **shared,
+            picture=0,
+            last_mosh=1,
+            motion=2,
+        )
         self.decoded.use(0)
+        self.moshed[last][0].use(1)
+        self.motion[now][0].use(2)
+        self._draw("mosh", self.moshed[now][1])
+
+        self.moshed[now][0].use(0)
         self._draw("tape", self.taped_fb)
 
         self._set(

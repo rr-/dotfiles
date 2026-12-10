@@ -21,8 +21,8 @@ const float CHROMA_LAG_DRIFT = 1.5;
 
 // Echoes: sharp copies of the person from a few frames back, left
 // where they were and no longer are, each with its own tint (I, Q).
-const float ECHO_NEAR = 0.6;
-const float ECHO_FAR = 0.35;
+const float ECHO_NEAR = 0.0;
+const float ECHO_FAR = 0.0;
 const vec2 ECHO_NEAR_TINT = vec2(0.15, 0.12);
 const vec2 ECHO_FAR_TINT = vec2(-0.15, -0.04);
 
