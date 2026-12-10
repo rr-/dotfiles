@@ -126,7 +126,21 @@ class GpuVhs:
         self.composite, self.composite_fb = target(
             SIGNAL_SIZE, 2, "f4", linear=False
         )
-        self.decoded, self.decoded_fb = target(SIGNAL_SIZE, 4, "f2")
+        # The picture before the static, for ghosting; one is read while
+        # the other is written, and they swap every frame.
+        self.decoded = ctx.texture(SIGNAL_SIZE, 4, dtype="f2")
+        self.decoded.repeat_x = self.decoded.repeat_y = False
+        self.decoded.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        self.history = []
+        self.decoded_fbs = []
+        for _ in range(2):
+            tex = ctx.texture(SIGNAL_SIZE, 4, dtype="f4")
+            tex.repeat_x = tex.repeat_y = False
+            tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+            self.history.append(tex)
+            self.decoded_fbs.append(
+                ctx.framebuffer(color_attachments=[self.decoded, tex])
+            )
         self.taped, self.taped_fb = target(SIGNAL_SIZE, 4, "f2")
         self.out, self.out_fb = target(out_size, 4, "f1")
 
@@ -246,9 +260,12 @@ class GpuVhs:
             phase_noise=look.phase_noise,
             killer=look.killer,
             static_opacity=look.static_opacity,
+            history=1,
         )
         self.composite.use(0)
-        self._draw("decode", self.decoded_fb)
+        read = self.frame % 2
+        self.history[1 - read].use(1)
+        self._draw("decode", self.decoded_fbs[read])
 
         self._set(
             self.passes["tape"],

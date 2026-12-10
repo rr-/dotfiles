@@ -9,8 +9,16 @@ uniform float phase_error;   // radians, a steady hue shift
 uniform float phase_noise;   // radians, a hue wobble per line
 uniform float killer;        // chroma left under fully opaque static
 uniform float static_opacity;  // how much static covers the background
+uniform sampler2D history;   // the last frame's picture, before the static
 
-out vec4 yiq;
+// Colour lag: how much of the last frame's colour lingers where the
+// picture moves, 0 to 1, and how many samples the trail slides each
+// frame.
+const float CHROMA_LAG = 0.93;
+const float CHROMA_LAG_DRIFT = 1.5;
+
+layout(location = 0) out vec4 yiq;
+layout(location = 1) out vec4 clean;
 
 float sample_at(int x, int line) {
     x = clamp(x, 0, int(sig_size.x) - 1);
@@ -37,6 +45,20 @@ void main() {
         i += w * s * cos(phase);
         q += w * s * sin(phase);
     }
+    // Twelve samples' worth of weight; demodulating halves the amplitude.
+    vec3 now = vec3(y, i / 6.0, q / 6.0);
+
+    // Colour lag: the brightness is always the present, but where the
+    // colour changes, the last frame's colour lingers and fades over the
+    // next few, sliding a little as it goes, so anything that moves
+    // drags a smear of its colour behind it. Where nothing moves the
+    // frames agree and the colour stays put.
+    vec2 back_uv = (gl_FragCoord.xy - vec2(CHROMA_LAG_DRIFT, 0.0))
+        / sig_size;
+    vec2 prev = frame == 0u ? now.yz : texture(history, back_uv).yz;
+    float moved = smoothstep(0.01, 0.06, length(now.yz - prev));
+    vec2 iq = mix(now.yz, prev, CHROMA_LAG * moved);
+    clean = vec4(now.x, iq, 1.0);
     // The static goes on the luma only, so the background keeps its
     // colour under it, like a weak signal. It is blended in overlay
     // mode, so the room's shapes and shading still show through the
@@ -51,7 +73,5 @@ void main() {
         : 1.0 - 2.0 * (1.0 - base) * (1.0 - s);
     y = mix(y, overlay, static_opacity * back);
     float kill = back * smoothstep(0.6, 1.0, static_opacity);
-    // Twelve samples' worth of weight; demodulating halves the amplitude.
-    float gain = mix(1.0, killer, kill) / 6.0;
-    yiq = vec4(y, i * gain, q * gain, 1.0);
+    yiq = vec4(y, iq * mix(1.0, killer, kill), 1.0);
 }
