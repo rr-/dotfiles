@@ -8,6 +8,7 @@ Only the background mask is worked out on the CPU.
 
 import datetime as dt
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,9 @@ SHADERS = Path(__file__).resolve().parent / "shaders"
 
 # Samples per line and lines per frame of the simulated signal.
 SIGNAL_SIZE = (720, 480)
+
+# The shader passes in the order they run.
+PASSES = ("encode", "decode", "tape", "present")
 
 # Luma and chroma blur in samples for each tape speed: the longer the
 # tape plays, the less of the picture it keeps.
@@ -106,22 +110,11 @@ class GpuVhs:
         self.overlay = Overlay(out_size, label=tape.upper())
         self.frame = 0
 
-        vert = (SHADERS / "quad.vert").read_text()
-        common = (SHADERS / "common.glsl").read_text()
-
-        def program(name: str) -> moderngl.Program:
-            frag = (SHADERS / f"{name}.frag").read_text()
-            source = f"#version 330\n{common}\n#line 1\n{frag}"
-            return ctx.program(vertex_shader=vert, fragment_shader=source)
-
-        self.passes = {
-            name: program(name)
-            for name in ("encode", "decode", "tape", "present")
-        }
-        self.vaos = {
-            name: ctx.vertex_array(prog, [])
-            for name, prog in self.passes.items()
-        }
+        self.passes: dict[str, moderngl.Program] = {}
+        self.vaos: dict[str, moderngl.VertexArray] = {}
+        self.shader_stamp = self._shader_stamp()
+        self.shader_check = 0.0
+        self._load_shaders()
 
         def target(size, components, dtype, linear=True):
             tex = ctx.texture(size, components, dtype=dtype)
@@ -144,6 +137,57 @@ class GpuVhs:
         self.osd = ctx.texture(out_size, 4, alignment=1)
         self.osd.repeat_x = self.osd.repeat_y = False
 
+    def _shader_stamp(self) -> tuple[tuple[str, int], ...]:
+        return tuple(
+            (path.name, path.stat().st_mtime_ns)
+            for path in sorted(SHADERS.iterdir())
+        )
+
+    def _load_shaders(self) -> None:
+        """Compile every pass; raises and keeps the old ones on an error."""
+        ctx = self.ctx
+        vert = (SHADERS / "quad.vert").read_text()
+        common = (SHADERS / "common.glsl").read_text()
+        passes = {}
+        try:
+            for name in PASSES:
+                frag = (SHADERS / f"{name}.frag").read_text()
+                source = f"#version 330\n{common}\n#line 1\n{frag}"
+                passes[name] = ctx.program(
+                    vertex_shader=vert, fragment_shader=source
+                )
+        except Exception:
+            for prog in passes.values():
+                prog.release()
+            raise
+        for vao in self.vaos.values():
+            vao.release()
+        for prog in self.passes.values():
+            prog.release()
+        self.passes = passes
+        self.vaos = {
+            name: ctx.vertex_array(prog, []) for name, prog in passes.items()
+        }
+
+    def _reload_shaders(self, t: float) -> None:
+        """Recompile the shaders when a file under shaders/ changes."""
+        if t - self.shader_check < 0.5:
+            return
+        self.shader_check = t
+        try:
+            stamp = self._shader_stamp()
+        except OSError:
+            return  # an editor swapping the file in; try next time
+        if stamp == self.shader_stamp:
+            return
+        self.shader_stamp = stamp
+        try:
+            self._load_shaders()
+        except Exception as e:
+            print(f"vhscam: shaders not reloaded: {e}", file=sys.stderr)
+        else:
+            print("vhscam: shaders reloaded", file=sys.stderr)
+
     def _set(self, prog: moderngl.Program, **values) -> None:
         # Uniforms a shader does not use are compiled away; skip those.
         for name, value in values.items():
@@ -161,6 +205,7 @@ class GpuVhs:
 
     def __call__(self, frame_bgr: np.ndarray, t: float) -> np.ndarray:
         look = self.look
+        self._reload_shaders(t)
         self._upload_camera(frame_bgr)
         if self.segmenter is not None:
             small = cv2.resize(
