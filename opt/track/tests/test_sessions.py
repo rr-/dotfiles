@@ -485,3 +485,60 @@ class CodexWaiterTests(SessionCase):
 
         self.assertEqual(self.wait([busy]), 0)
         self.assertEqual(self.sent, [])
+
+
+class HoldTests(SessionCase):
+    """Rule 4: a ticket that one live session acted on is its alone."""
+
+    def register(self, session: str, cwd: Path | None = None):  # type: ignore[no-untyped-def]
+        row = sessions.register(
+            self.store, claude("x", cwd or self.repo, session), {}, pid=0
+        )
+        assert row is not None
+        return row
+
+    def act(self, session: str, tool: str, **given: object) -> None:
+        payload = claude("PostToolUse", self.repo, session)
+        payload |= {"tool_name": f"mcp__track__{tool}", "tool_input": given}
+        bus.acted_on(self.store, self.register(session), payload)
+
+    def hears(self, session: str, ticket: str) -> bool:
+        found = sessions.scope(self.store, self.register(session))
+        return found.keep({"project": "demo", "ticket": ticket})
+
+    def test_the_session_that_acted_hears_its_ticket_alone(self) -> None:
+        self.register("c2")
+        self.act("c1", "track_handoff", id="a", next="continue")
+        self.assertTrue(self.hears("c1", "a"))
+        self.assertFalse(self.hears("c2", "a"))
+        self.assertTrue(self.hears("c2", "b"))  # nobody holds b
+
+    def test_the_latest_session_to_act_takes_the_ticket(self) -> None:
+        self.act("c1", "track_note", id="a", project="demo", text="x")
+        self.act("c2", "track_set", id="a", state="done")
+        self.assertEqual(sessions.holder(self.store, "demo", "a"), "c2")
+        self.assertFalse(self.hears("c1", "a"))
+        self.assertTrue(self.hears("c2", "a"))
+
+    def test_reading_a_ticket_holds_nothing(self) -> None:
+        self.act("c1", "track_show", id="a")
+        self.assertEqual(sessions.holder(self.store, "demo", "a"), "")
+
+    def test_an_ended_holder_lets_go(self) -> None:
+        self.act("c1", "track_handoff", id="a", next="continue")
+        sessions.set_status(self.store, "c1", "ended")
+        self.assertTrue(self.hears("c2", "a"))
+
+    def test_a_quiet_holder_lets_go(self) -> None:
+        self.act("c1", "track_handoff", id="a", next="continue")
+        self.store.db.execute(
+            "UPDATE sessions SET last_active = '2000-01-01T00:00:00' WHERE id = 'c1'"
+        )
+        self.assertTrue(self.hears("c2", "a"))
+
+    def test_the_branchs_ticket_is_held(self) -> None:
+        git(self.repo, "switch", "-qc", "pr/a")
+        self.act("c1", "track_show", id="b")
+        git(self.repo, "switch", "-q", "main")
+        self.assertEqual(sessions.holder(self.store, "demo", "a"), "c1")
+        self.assertFalse(self.hears("c2", "a"))

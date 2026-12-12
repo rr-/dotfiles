@@ -16,6 +16,13 @@ Projects owned by another agent count in none of them: owners change
 hands but never mix, so only the owner's sessions hear a project's news,
 and the previous owner's sessions hear once that it left them.
 
+4. Within the scope, a ticket that another live session of the same
+   agent holds is not heard. A session holds a ticket from the moment it
+   acts on it through track (handoff, set, note, update, split, a
+   decision) or works on its branch; the latest session to act takes it
+   over. A holder that ends, or stays quiet for CLAIM_HOURS, lets go.
+   Tickets nobody holds still reach every session in scope.
+
 A repository that no project lists at all keeps the forge match: the
 session hears about items on forge repositories its git remotes point at,
 so a work session still hears messages on its merge requests and tickets.
@@ -25,6 +32,7 @@ Standard library only: the PostToolUse hook imports it.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -406,8 +414,13 @@ class Scope:
     repo: str = ""
     why: str = ""
     agent: str = ""
+    # (project, ticket) pairs that another live session of the agent holds.
+    held: frozenset[tuple[str, str]] = frozenset()
 
     def keep(self, line: Mapping[str, Any]) -> bool:
+        ticket = str(line.get("ticket") or "")
+        if ticket and (str(line.get("project") or ""), ticket) in self.held:
+            return False
         # A project handed to another agent: the one it left hears it once.
         if (
             line.get("type") == "owner"
@@ -450,7 +463,14 @@ def elsewhere(store: Store, agent: str, name: str) -> bool:
 
 
 def scope(store: Store, row: sqlite3.Row) -> Scope:
-    """What the session hears about, by the rules in the module's text."""
+    """What the session hears about, by the rules in the module's text,
+    less the tickets that another live session holds (rule 4)."""
+    found = scope_of(store, row)
+    held = held_elsewhere(store, row)
+    return dataclasses.replace(found, held=held) if held else found
+
+
+def scope_of(store: Store, row: sqlite3.Row) -> Scope:
     from .inbox import repo_here
 
     agent = row["agent"]
@@ -487,6 +507,47 @@ def scope(store: Store, row: sqlite3.Row) -> Scope:
         why="forge remotes",
         agent=agent,
     )
+
+
+# Rule 4: tickets held by sessions
+
+CLAIM_HOURS = 12  # a holder quiet this long lets its tickets go
+
+
+def take(store: Store, session: str, project: str, slug: str) -> None:
+    """The session holds the ticket from now on: it acted on it."""
+    if not session or not project or not slug:
+        return
+    store.db.execute(
+        "INSERT INTO claims (project, slug, session, at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT (project, slug) DO UPDATE"
+        " SET session = excluded.session, at = excluded.at",
+        (project, slug, session, now()),
+    )
+
+
+def holder(store: Store, project: str, slug: str) -> str:
+    """The session that holds the ticket, or "" when none does."""
+    found = store.db.execute(
+        "SELECT session FROM claims WHERE project = ? AND slug = ?",
+        (project, slug),
+    ).fetchone()
+    return found[0] if found else ""
+
+
+def held_elsewhere(store: Store, row: sqlite3.Row) -> frozenset[tuple[str, str]]:
+    """The tickets that another live session of the same agent holds."""
+    import datetime
+
+    quiet = datetime.datetime.now() - datetime.timedelta(hours=CLAIM_HOURS)
+    rows = store.db.execute(
+        "SELECT c.project AS held_project, c.slug AS held_slug, s.*"
+        " FROM claims c JOIN sessions s ON s.id = c.session"
+        " WHERE c.session != ? AND s.agent = ? AND s.status != 'ended'"
+        " AND s.last_active >= ?",
+        (row["id"], row["agent"], quiet.isoformat(timespec="microseconds")),
+    ).fetchall()
+    return frozenset((r["held_project"], r["held_slug"]) for r in rows if alive(r))
 
 
 # The strip: what each agent session is doing, at the end of NOW

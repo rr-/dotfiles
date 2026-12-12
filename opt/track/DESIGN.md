@@ -360,6 +360,16 @@ told once that the project left it. A shared owner would mean two agents
 hearing the same reviews and messages; that was the bug of scoping by
 repository, which `oth-refactors` and `th04` share.
 
+**Sessions hold tickets.** Owners keep agents apart but cannot tell two
+sessions of one agent apart, which all heard every review, answer and
+PR of the project and acted on them in parallel. So a session holds a
+ticket once it acts on it through track (handoff, set, note, update,
+split, a decision) or works on its branch, kept in the `claims` table.
+The latest session to act takes the ticket over. While the holder is
+alive and active within `CLAIM_HOURS`, the other sessions of its agent
+do not hear that ticket's news; tickets nobody holds reach every
+session in scope as before (sessions.py, rule 4).
+
 ### 6.4 Retire and revive
 
 `track_retire(project)` marks the project `none·retired`: its tab, its

@@ -237,6 +237,8 @@ def news(payload: dict[str, Any], db: Path | None = None) -> str:
             row = sessions.register(store, payload, full=False, doing=doing)
             if doing:
                 sessions.moved(session)
+            if row is not None:
+                acted_on(store, row, payload)
             if row is None or not seen.exists():
                 return ""
             lines, text = inbox.delivery(store, row, seen, inbox.NEWS)
@@ -245,6 +247,55 @@ def news(payload: dict[str, Any], db: Path | None = None) -> str:
     if not lines:
         return ""
     return inbox.output("PostToolUse", text)
+
+
+# The track tools whose call on a ticket makes the session its holder.
+# Reading a ticket (track_show) holds nothing.
+HOLDING_TOOLS = frozenset(
+    {
+        "track_handoff",
+        "track_set",
+        "track_note",
+        "track_update",
+        "track_split",
+        "track_decision_ask",
+        "track_item_note",
+    }
+)
+
+
+def acted_on(store: Any, row: Any, payload: dict[str, Any]) -> None:
+    """Records that the session holds a ticket it acted on through track,
+    and the ticket of its own branch (sessions.py, rule 4)."""
+    from . import sessions
+
+    if row["item"] is not None:
+        item = store.item(row["item"])
+        if item is not None and item["kind"] == "ticket":
+            sessions.take(store, row["id"], item["project"], item["slug"])
+    tool = str(payload.get("tool_name") or "").rsplit("__", 1)[-1]
+    given = payload.get("tool_input") or {}
+    if tool not in HOLDING_TOOLS or not isinstance(given, dict):
+        return
+    slug = str(given.get("id") or "")
+    if not slug:
+        return
+    project = str(given.get("project") or "")
+    if not project:
+        names = sorted(sessions.scope_of(store, row).projects)
+        project = next(
+            (
+                name
+                for name in names
+                if store.db.execute(
+                    "SELECT 1 FROM items WHERE project = ? AND slug = ?"
+                    " AND kind = 'ticket' AND deleted IS NULL",
+                    (name, slug),
+                ).fetchone()
+            ),
+            "",
+        )
+    sessions.take(store, row["id"], project, slug)
 
 
 # The track side: react

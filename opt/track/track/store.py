@@ -36,7 +36,7 @@ from .markdown import (
 )
 from .model import Plan, Row, TrackError, Word
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 DEFAULT_HEADER = ["id", "parent", "item", "size", "status"]
 # Row columns the items table holds itself; any other goes to extra.
 COLUMN_FIELDS = {
@@ -213,6 +213,18 @@ MIGRATE_SESSIONS = (
     last_event  INTEGER NOT NULL DEFAULT 0  -- newest event id it has looked at
 )""",
 )
+# Version 10: which session works on a ticket (sessions.py). The latest
+# session to act on a ticket through track holds it; the other sessions of
+# the same agent stop hearing its news while the holder is alive.
+MIGRATE_CLAIMS = (
+    """CREATE TABLE IF NOT EXISTS claims (
+    project     TEXT NOT NULL,
+    slug        TEXT NOT NULL,
+    session     TEXT NOT NULL REFERENCES sessions(id),
+    at          TEXT NOT NULL,
+    PRIMARY KEY (project, slug)
+)""",
+)
 # Version 7: a project's owner, the agent that rows it ('' for the user).
 # Children inherit it: the column on a project row holds the owner in
 # force, and a nested project takes its parent's when created. The plans
@@ -306,6 +318,12 @@ class SqliteStore:
                 if self.db.execute("PRAGMA user_version").fetchone()[0] < 9:
                     self.migrate_9()
                     self.db.execute("PRAGMA user_version=9")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 10:
+            with self.atomic():
+                if self.db.execute("PRAGMA user_version").fetchone()[0] < 10:
+                    for statement in MIGRATE_CLAIMS:
+                        self.db.execute(statement)
+                    self.db.execute("PRAGMA user_version=10")
 
     def migrate_9(self) -> None:
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(links)")}
