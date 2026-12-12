@@ -24,7 +24,9 @@ head switch tears the bottom. On top sit a white frame, a blinking REC
 dot and the date and time.
 
 With --effect glitch the webcam becomes a broken digital video stream
-instead: datamoshed, with frozen and garbled macroblocks.
+instead: datamoshed, with frozen and garbled macroblocks. With
+--effect riso it becomes a risograph print, in three inks out of
+register.
 """
 
 import argparse
@@ -136,8 +138,8 @@ def main() -> None:
         choices=effects(),
         default="vhs",
         help="vhs: a worn VHS camcorder; glitch: a broken digital video "
-        "stream; any directory under shaders/ with a pipeline.toml "
-        "(default: vhs)",
+        "stream; riso: a risograph print; any directory under shaders/ "
+        "with a pipeline.toml (default: vhs)",
     )
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument(

@@ -1,0 +1,23 @@
+# A risograph print: the camera in translucent inks on off-white paper,
+# out of register. Edited while running, this file and the shaders
+# reload: any texture whose description changes is made anew and starts
+# empty.
+
+output = "out"
+
+[sizes]
+signal = [427, 240]        # the intake: the camera is printed from this
+
+[textures]
+intake = { size = "signal", dtype = "f1" }
+out = { size = "out", dtype = "f1" }
+
+[[pass]]
+shader = "shrink"
+inputs = { camera = "camera" }
+outputs = ["intake"]
+
+[[pass]]
+shader = "print"
+inputs = { camera = "intake" }
+outputs = ["out"]
