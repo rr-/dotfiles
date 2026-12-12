@@ -639,6 +639,37 @@ def test_approving_every_commit_settles_replies_before_it(store, tmp_path) -> No
     assert ticket_state(store, "a").reason == "read"  # a reply after it counts
 
 
+def test_a_thread_whose_commit_left_the_page_is_not_unread(store, tmp_path) -> None:
+    # The branch was rewritten and the thread's commit renamed: git review
+    # cannot show the thread, so its reply stayed unread for good.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    seed(store, "demo", PLAN, repos=[str(repo)])
+    changes.handoff(
+        store,
+        store.load("demo"),
+        "a",
+        "done",
+        next="review",
+        branch="pr/a",
+        range="main..pr/a",
+    )
+    ctx = reviews.Context(str(repo), str(repo), "pr/a")
+    reviews.append(store, ctx, {**COMMENT, "created": "2026-12-05T10:00:00Z"})
+    reviews.append(store, ctx, {**REPLY, "created": "2026-12-05T10:01:00Z"})
+    changes.set_status(store, store.load("demo"), "a", "agent", "work")
+    item = store.item_id("demo", "a")
+    page = [{"title": "Add a", "verdict": ""}]
+    store.event(item, "review_closed", {"repo": str(repo), "verdicts": page})
+    assert ticket_state(store, "a").reason == "read"  # on the page, unseen
+    renamed = [{"title": "Add a, renamed", "verdict": ""}]
+    store.event(item, "review_closed", {"repo": str(repo), "verdicts": renamed})
+    assert ticket_state(store, "a").reason != "read"
+    reviews.append(store, ctx, {**REPLY, "id": "r2", "created": "2999-01-01T00:00:00Z"})
+    assert ticket_state(store, "a").reason == "read"  # a reply after it counts
+
+
 GROUPED = """# demo
 
 | id | parent | item | size | status |

@@ -228,8 +228,9 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     whose newest message is an agent's that git review never drew on the
     user's screen (it marks a comment `seen` once shown; opening the
     review is not reading it, and a resolved thread is dealt with, as is
-    every reply before a close that approved every commit: a thread on a
-    commit dropped from the branch has no page to be seen on). Each
+    every reply before a close that approved every commit, or before a
+    close whose page did not hold the thread's commit: a thread on a
+    commit dropped or renamed on the branch has no page to be seen on). Each
     item: how many, and the newest's time, local and naive like every
     other state's since (git review writes UTC)."""
     signed: dict[int, str] = {}  # the last close with every commit approved
@@ -239,9 +240,24 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     ):
         local = datetime.datetime.fromisoformat(at)
         signed[item] = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    shown: dict[int, tuple[str, set[str]]] = {}  # the last close's commits
+    for item, at, verdicts in store.db.execute(
+        "SELECT e.item, e.at, json_extract(e.payload, '$.verdicts') FROM events e"
+        " WHERE e.id IN (SELECT MAX(id) FROM events WHERE kind = 'review_closed'"
+        " GROUP BY item)"
+    ):
+        titles = {
+            str(v.get("title") or "")
+            for v in json.loads(verdicts or "[]")
+            if isinstance(v, dict)
+        }
+        if titles:
+            local = datetime.datetime.fromisoformat(at)
+            utc = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            shown[item] = (utc, titles)
     found: dict[int, tuple[int, str]] = {}
-    for item, author, at, record in store.db.execute(
-        "SELECT t.item, m.author, m.at, m.record FROM threads t"
+    for item, author, at, record, root in store.db.execute(
+        "SELECT t.item, m.author, m.at, m.record, t.record FROM threads t"
         " JOIN messages m ON m.thread = t.id"
         " WHERE t.kind = 'code' AND t.status = 'open' AND t.item IS NOT NULL"
         " AND m.id = ("
@@ -252,6 +268,10 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
             continue
         if at <= signed.get(item, ""):
             continue  # approved after it: a thread on a dropped commit
+        closed, titles = shown.get(item, ("", set()))
+        title = str(json.loads(root or "{}").get("commit_title") or "")
+        if title and at <= closed and title not in titles:
+            continue  # its commit was not on the page: renamed or dropped
         count, newest = found.get(item, (0, ""))
         found[item] = (count + 1, max(newest, local_time(at)))
     return found
