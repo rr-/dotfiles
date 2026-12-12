@@ -1,0 +1,59 @@
+# A video call in 2009 on a bad connection. The picture is cut to 4:3
+# and 320x240, coded the way the codecs of the day did: 8x8 DCT blocks
+# quantised with the JPEG tables, chroma at half size. The bandwidth
+# wanders and now and then collapses; the less there is, the coarser the
+# quantising, the lower the frame rate, and the fewer macroblocks are
+# sent, only those that changed the most, so a face freezes while its
+# mouth moves on. Sometimes the whole picture stops. Edited while
+# running, this file and the shaders reload.
+
+output = "out"
+
+[sizes]
+signal = [320, 240]
+macroblocks = { of = "signal", div = 16 }
+one = [1, 1]
+
+[textures]
+clock = { size = "one", dtype = "f4", filter = "nearest", history = 2 }
+picture = { size = "signal", dtype = "f4", filter = "nearest" }
+coefficients = { size = "signal", dtype = "f4", filter = "nearest" }
+decoded = { size = "signal", dtype = "f4", filter = "nearest" }
+sent = { size = "macroblocks", dtype = "f4", filter = "nearest" }
+shown = { size = "signal", dtype = "f4", history = 2 }
+out = { size = "out", dtype = "f1" }
+
+[[pass]]
+shader = "clock"
+inputs = { last_clock = "clock@1" }
+outputs = ["clock"]
+
+[[pass]]
+shader = "intake"
+inputs = { camera = "camera", clock = "clock" }
+outputs = ["picture"]
+
+[[pass]]
+shader = "dct"
+inputs = { picture = "picture", clock = "clock" }
+outputs = ["coefficients"]
+
+[[pass]]
+shader = "idct"
+inputs = { coefficients = "coefficients" }
+outputs = ["decoded"]
+
+[[pass]]
+shader = "sent"
+inputs = { decoded = "decoded", shown = "shown@1", clock = "clock" }
+outputs = ["sent"]
+
+[[pass]]
+shader = "replenish"
+inputs = { decoded = "decoded", shown = "shown@1", sent = "sent", clock = "clock" }
+outputs = ["shown"]
+
+[[pass]]
+shader = "present"
+inputs = { shown = "shown", clock = "clock" }
+outputs = ["out"]
