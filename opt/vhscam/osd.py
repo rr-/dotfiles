@@ -88,10 +88,12 @@ class Overlay:
         self._key = key
         return True
 
-    def image(self, now: dt.datetime) -> np.ndarray | None:
+    def image(
+        self, now: dt.datetime, force: bool = False
+    ) -> np.ndarray | None:
         """The whole display with its frame as RGBA bytes, or None if it
-        looks the same as last time."""
-        if not self._changed(now):
+        looks the same as last time and force is not set."""
+        if not self._changed(now) and not force:
             return None
         dot = now.microsecond < 600_000
         rgba = self.render(now, dot)

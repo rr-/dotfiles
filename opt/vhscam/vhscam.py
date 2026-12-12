@@ -25,12 +25,19 @@ dot and the date and time.
 """
 
 import argparse
+import datetime as dt
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import cv2
-from gpu import GpuVhs, Look
+import numpy as np
+from look import Look
+from osd import Overlay
+from pipeline import Pipeline, effects
+from segment import SIZE as MASK_SIZE
+from segment import Segmenter
 
 
 def resolve_input(spec: str) -> str:
@@ -60,6 +67,47 @@ def open_camera(
     return cap
 
 
+class Feed:
+    """Uploads the person's mask and the on-screen display, when the
+    effect reads them."""
+
+    def __init__(
+        self,
+        effect: Pipeline,
+        size: tuple[int, int],
+        tape: str,
+        mirror: bool,
+        no_static: bool,
+    ):
+        self.effect = effect
+        self.no_static = no_static
+        self.segmenter: Segmenter | None = None
+        self.overlay = Overlay(size, label=tape.upper())
+        self.overlay.mirror = mirror
+
+    def __call__(self, frame_bgr: np.ndarray, t: float) -> None:
+        effect = self.effect
+        if effect.uses("mask"):
+            if self.no_static:
+                if "mask" not in effect.external:
+                    ones = np.ones(MASK_SIZE[::-1], np.float32)
+                    effect.upload("mask", ones, "f4")
+            else:
+                if self.segmenter is None:
+                    self.segmenter = Segmenter()
+                small = cv2.resize(
+                    frame_bgr, MASK_SIZE, interpolation=cv2.INTER_AREA
+                )
+                rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+                effect.upload("mask", self.segmenter(rgb, t), "f4")
+        if effect.uses("osd"):
+            image = self.overlay.image(
+                dt.datetime.now(), force="osd" not in effect.external
+            )
+            if image is not None:
+                effect.upload("osd", image)
+
+
 def parse_size(text: str) -> tuple[int, int]:
     w, h = text.lower().split("x")
     return int(w), int(h)
@@ -80,6 +128,13 @@ def main() -> None:
         help="v4l2loopback device (default: the first one found)",
     )
     parser.add_argument("-s", "--size", type=parse_size, default=(1280, 720))
+    parser.add_argument(
+        "--effect",
+        choices=effects(),
+        default="vhs",
+        help="vhs: a worn VHS camcorder; any directory under shaders/ "
+        "with a pipeline.toml (default: vhs)",
+    )
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument(
         "-k",
@@ -136,10 +191,8 @@ def main() -> None:
     look = Look.make(
         args.strength, args.saturation, args.tape, args.static_opacity
     )
-    vhs = GpuVhs(
-        args.size, static=not args.no_static, look=look, tape=args.tape
-    )
-    vhs.overlay.mirror = args.mirror
+    effect = Pipeline(args.effect, args.size, uniforms=asdict(look))
+    feed = Feed(effect, args.size, args.tape, args.mirror, args.no_static)
     start = time.monotonic()
 
     def frames():
@@ -147,7 +200,9 @@ def main() -> None:
             ok, frame = cap.read()
             if not ok:
                 sys.exit(f"vhscam: lost {device}")
-            yield vhs(frame, time.monotonic() - start)
+            t = time.monotonic() - start
+            feed(frame, t)
+            yield effect(frame, t)
 
     if args.snapshot:
         # Let the exposure and the mask settle first.

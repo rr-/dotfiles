@@ -4,6 +4,9 @@
 uniform uint frame;      // frame counter, seeds the noise
 uniform float time;      // seconds since start
 uniform vec2 sig_size;   // samples per line, lines per frame
+uniform vec2 out_size;   // pixels of the picture sent out
+uniform vec2 target_size;  // pixels of what the pass writes
+uniform bool fresh;      // no earlier frames yet: kept textures are empty
 
 const float PI = 3.14159265358979;
 
@@ -78,4 +81,29 @@ float tape_static(vec2 px) {
     float band = fract(time * 0.08) * 1.5 - 0.25;
     float dark = exp(-pow((px.y / sig_size.y - band) / 0.08, 2.0));
     return 0.42 + grain - 0.15 * dark;
+}
+
+// A frame from a deep history (depth in pipeline.toml), kept as tiles of
+// one texture. ring is the sampler's _ring uniform: columns of tiles,
+// depth, the newest tile and how many are filled. back counts frames
+// before the newest, held to the ones there are.
+vec4 ring_frame(sampler2D atlas, vec4 ring, vec2 uv, int back) {
+    int cols = int(ring.x);
+    int depth = int(ring.y);
+    int rows = (depth + cols - 1) / cols;
+    back = clamp(back, 0, max(int(ring.w) - 1, 0));
+    int index = (int(ring.z) - back + depth) % depth;
+    vec2 full = vec2(textureSize(atlas, 0));
+    vec2 tile = full / vec2(cols, rows);
+    // Stay half a texel inside the tile so its neighbours do not bleed in.
+    vec2 p = clamp(uv * tile, vec2(0.5), tile - 0.5);
+    vec2 corner = vec2(index % cols, index / cols) * tile;
+    return texture(atlas, (corner + p) / full);
+}
+
+// The same, back any number of frames, blending between the two nearest.
+vec4 ring_sample(sampler2D atlas, vec4 ring, vec2 uv, float back) {
+    int b = int(floor(back));
+    return mix(ring_frame(atlas, ring, uv, b),
+               ring_frame(atlas, ring, uv, b + 1), fract(back));
 }

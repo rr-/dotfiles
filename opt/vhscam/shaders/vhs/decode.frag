@@ -75,7 +75,7 @@ void main() {
     // frames agree and the colour stays put.
     vec2 back_uv = (gl_FragCoord.xy - vec2(CHROMA_LAG_DRIFT, 0.0))
         / sig_size;
-    vec2 prev = frame == 0u ? now.yz : texture(history, back_uv).yz;
+    vec2 prev = fresh ? now.yz : texture(history, back_uv).yz;
     float moved = smoothstep(0.01, 0.06, length(now.yz - prev));
     vec2 iq = mix(now.yz, prev, CHROMA_LAG * moved);
     float back = 1.0 - texelFetch(composite, ivec2(x, line), 0).g;
@@ -85,7 +85,7 @@ void main() {
     // it is brighter than the highlight now, added on top so a bright
     // thing itself stays solid; the darks are eased towards the last
     // frame's.
-    vec4 held = frame == 0u
+    vec4 held = fresh
         ? vec4(0.0, 0.0, 0.0, now.x)
         : texelFetch(last_tube, ivec2(x, line), 0);
     float highlight = max(now.x - TUBE_KNEE, 0.0);

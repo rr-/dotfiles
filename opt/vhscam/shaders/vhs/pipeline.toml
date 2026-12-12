@@ -1,0 +1,52 @@
+# A worn VHS camcorder. The camera is framed and encoded as an NTSC
+# composite signal, decoded again, run through a tape deck and put on
+# screen. Edited while running, this file and the shaders reload: any
+# texture whose description changes is made anew and starts empty.
+
+output = "out"
+
+[sizes]
+signal = [720, 480]          # samples per line, lines per frame
+blocks = { of = "signal", div = 16 }   # motion.frag's BLOCK
+
+[textures]
+composite = { size = "signal", components = 2, dtype = "f4", filter = "nearest" }
+decoded = { size = "signal" }
+# The picture before the static, with the person's mask, for the colour
+# lag, the echoes and the motion.
+clean = { size = "signal", dtype = "f4", history = 11 }
+tube = { size = "signal", dtype = "f4", history = 2 }
+motion = { size = "blocks", dtype = "f4", filter = "nearest", history = 2 }
+moshed = { size = "signal", history = 2 }
+taped = { size = "signal" }
+out = { size = "out", dtype = "f1" }
+
+[[pass]]
+shader = "encode"
+inputs = { camera = "camera", mask = "mask", osd = "osd" }
+outputs = ["composite"]
+
+[[pass]]
+shader = "decode"
+inputs = { composite = "composite", history = "clean@1", echo_near = "clean@4", echo_far = "clean@10", last_tube = "tube@1" }
+outputs = ["decoded", "clean", "tube"]
+
+[[pass]]
+shader = "motion"
+inputs = { current = "clean", previous = "clean@1", last_motion = "motion@1" }
+outputs = ["motion"]
+
+[[pass]]
+shader = "mosh"
+inputs = { picture = "decoded", last_mosh = "moshed@1", motion = "motion" }
+outputs = ["moshed"]
+
+[[pass]]
+shader = "tape"
+inputs = { yiq = "moshed" }
+outputs = ["taped"]
+
+[[pass]]
+shader = "present"
+inputs = { tape = "taped" }
+outputs = ["out"]

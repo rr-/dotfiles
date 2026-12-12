@@ -2,7 +2,6 @@
 // the lines and the corners a touch darker.
 
 uniform sampler2D tape;
-uniform vec2 out_size;
 uniform float scanlines;   // how dark the gaps between lines are
 uniform float vignette;
 

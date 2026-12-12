@@ -49,7 +49,7 @@ void main() {
             }
         }
     }
-    float before = frame == 0u
+    float before = fresh
         ? 0.0 : texelFetch(last_motion, ivec2(gl_FragCoord.xy), 0).b;
     float energy = max(before * SETTLE, smoothstep(1.0, 6.0, length(moved)));
     motion = vec4(moved, energy, 1.0);

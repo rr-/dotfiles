@@ -16,7 +16,7 @@ void main() {
     vec2 px = gl_FragCoord.xy;
     vec3 now = texelFetch(picture, ivec2(px), 0).rgb;
     vec4 m = texture(motion, px / sig_size);
-    vec3 dragged = frame == 0u
+    vec3 dragged = fresh
         ? now : texture(last_mosh, (px - m.xy) / sig_size).rgb;
     result = vec4(mix(now, dragged, MOSH * m.z), 1.0);
 }

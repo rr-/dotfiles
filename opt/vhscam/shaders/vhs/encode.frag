@@ -4,8 +4,7 @@
 uniform sampler2D camera;   // BGR, as the camera sends it
 uniform sampler2D mask;     // 1 where the person is
 uniform sampler2D osd;      // straight-alpha RGBA
-uniform float aspect;       // width / height of the picture
-uniform float tilt;         // radians
+uniform float tilt;         // degrees the camera leans
 uniform float zoom;
 uniform float saturation;
 uniform float composite_noise;
@@ -19,8 +18,10 @@ void main() {
     vec2 uv = px / sig_size;
 
     // The camera leans a little; zoom in so the corners stay filled.
+    float aspect = out_size.x / out_size.y;
     vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-    float c = cos(tilt), s = sin(tilt);
+    float lean = radians(tilt + 0.25 * sin(time * 0.6));
+    float c = cos(lean), s = sin(lean);
     p = mat2(c, s, -s, c) * p / zoom;
     vec2 cam_uv = p / vec2(aspect, 1.0) + 0.5;
 
