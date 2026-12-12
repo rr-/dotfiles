@@ -88,6 +88,8 @@ bsub() {
         "${plugin_requirements[@]}" python -m bubblesub2_qt "$@"
 }
 alias rg='rg -.'
+# the webcam as a broken digital video stream, into the virtual camera
+alias glitchcam='~/dotfiles/opt/vhscam/vhscam.py --effect glitch'
 
 kill-defunct() {
     ps -ef|grep defunct|awk '{print $2}'|grep -v '^1$'|sort|uniq|xargs kill || /bin/true

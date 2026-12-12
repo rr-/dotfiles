@@ -22,6 +22,9 @@ runs through a simulated composite signal and a worn tape deck on the
 GPU: colour bleeds and lags, the lines wobble with the tracking and the
 head switch tears the bottom. On top sit a white frame, a blinking REC
 dot and the date and time.
+
+With --effect glitch the webcam becomes a broken digital video stream
+instead: datamoshed, with frozen and garbled macroblocks.
 """
 
 import argparse
@@ -132,8 +135,9 @@ def main() -> None:
         "--effect",
         choices=effects(),
         default="vhs",
-        help="vhs: a worn VHS camcorder; any directory under shaders/ "
-        "with a pipeline.toml (default: vhs)",
+        help="vhs: a worn VHS camcorder; glitch: a broken digital video "
+        "stream; any directory under shaders/ with a pipeline.toml "
+        "(default: vhs)",
     )
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument(

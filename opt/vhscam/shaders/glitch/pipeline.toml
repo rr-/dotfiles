@@ -1,0 +1,44 @@
+# A broken digital video stream: the picture kept small and in YCbCr,
+# predicted from the last frame between random keyframes, with motion
+# dragging it around and bursts of errors garbling macroblocks. Edited
+# while running, this file and the shaders reload: any texture whose
+# description changes is made anew and starts empty.
+
+output = "out"
+
+[sizes]
+signal = [640, 360]
+blocks = { of = "signal", div = 8 }    # motion.frag's BLOCK
+one = [1, 1]
+
+[textures]
+clean = { size = "signal", filter = "nearest", history = 2 }
+clock = { size = "one", dtype = "f4", filter = "nearest", history = 2 }
+motion = { size = "blocks", dtype = "f4", filter = "nearest", history = 2 }
+state = { size = "signal", dtype = "f4", filter = "nearest", history = 2 }
+out = { size = "out", dtype = "f1" }
+
+[[pass]]
+shader = "ingest"
+inputs = { camera = "camera" }
+outputs = ["clean"]
+
+[[pass]]
+shader = "clock"
+inputs = { last_clock = "clock@1" }
+outputs = ["clock"]
+
+[[pass]]
+shader = "motion"
+inputs = { current = "clean", previous = "clean@1", last_motion = "motion@1" }
+outputs = ["motion"]
+
+[[pass]]
+shader = "mosh"
+inputs = { picture = "clean", last_state = "state@1", motion = "motion", clock = "clock" }
+outputs = ["state"]
+
+[[pass]]
+shader = "present"
+inputs = { picture = "state" }
+outputs = ["out"]
