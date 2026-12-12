@@ -31,8 +31,10 @@ register.
 
 import argparse
 import datetime as dt
+import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 
@@ -43,6 +45,8 @@ from osd import Overlay
 from pipeline import Pipeline, effects
 from segment import SIZE as MASK_SIZE
 from segment import Segmenter
+
+RECORD_SECONDS = 10
 
 
 def resolve_input(spec: str) -> str:
@@ -111,6 +115,47 @@ class Feed:
             )
             if image is not None:
                 effect.upload("osd", image)
+
+
+def record(
+    frames: Iterator[np.ndarray],
+    path: Path,
+    size: tuple[int, int],
+    fps: int,
+) -> None:
+    """Encode RECORD_SECONDS of frames to an H.264 file through ffmpeg."""
+    w, h = size
+    ffmpeg = subprocess.Popen(
+        [
+            "ffmpeg",
+            "-loglevel", "error",
+            "-y",
+            "-f", "rawvideo",
+            "-pix_fmt", "rgb24",
+            "-s", f"{w}x{h}",
+            "-r", str(fps),
+            "-i", "-",
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            # Plays in browsers and chat apps, and starts before it is
+            # all downloaded.
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            str(path),
+        ],
+        stdin=subprocess.PIPE,
+    )  # fmt: skip
+    assert ffmpeg.stdin is not None
+    print(f"vhscam: recording {RECORD_SECONDS} s to {path}", file=sys.stderr)
+    try:
+        for _, out in zip(range(RECORD_SECONDS * fps), frames):
+            ffmpeg.stdin.write(out.tobytes())
+    finally:
+        ffmpeg.stdin.close()
+        if ffmpeg.wait() != 0:
+            sys.exit(f"vhscam: ffmpeg failed writing {path}")
+    print(f"vhscam: wrote {path}", file=sys.stderr)
 
 
 def parse_size(text: str) -> tuple[int, int]:
@@ -190,6 +235,12 @@ def main() -> None:
         metavar="PNG",
         help="write one processed frame to a file and exit",
     )
+    parser.add_argument(
+        "--record",
+        type=Path,
+        metavar="MP4",
+        help=f"record {RECORD_SECONDS} seconds to an H.264 file and exit",
+    )
     args = parser.parse_args()
 
     device = resolve_input(args.input)
@@ -215,6 +266,10 @@ def main() -> None:
         for _, out in zip(range(45), frames()):
             pass
         cv2.imwrite(str(args.snapshot), cv2.cvtColor(out, cv2.COLOR_RGB2BGR))
+        return
+
+    if args.record:
+        record(frames(), args.record, args.size, args.fps)
         return
 
     if args.preview:
