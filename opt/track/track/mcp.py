@@ -490,6 +490,17 @@ def track_owner(project: str, agent: str) -> str:
 
 
 @server.tool(annotations=LOCAL_WRITE)
+def track_release(id: str = "", project: str | None = None) -> str:
+    """Lets go of a ticket this session holds (id), or of every ticket it
+    holds (no id), so other sessions of the agent hear its news again. A
+    session holds a ticket once it acts on it; the harness hook, which
+    knows the session, does the release after this call. Acting on the
+    ticket again holds it again."""
+    what = f"{project + '/' if project else ''}{id}" if id else "every ticket"
+    return f"released {what} for this session"
+
+
+@server.tool(annotations=LOCAL_WRITE)
 def track_retire(project: str) -> str:
     """Retires a project when the user says it is over for now ("retire
     th04"): its tab, its items in NOW and its sessions' news go; nothing

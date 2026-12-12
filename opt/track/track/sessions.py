@@ -526,6 +526,20 @@ def take(store: Store, session: str, project: str, slug: str) -> None:
     )
 
 
+def release(store: Store, session: str, project: str = "", slug: str = "") -> int:
+    """The session stops holding the ticket, or every ticket it holds
+    without slug; project "" matches any. Returns how many it let go."""
+    query = "DELETE FROM claims WHERE session = ?"
+    args: list[str] = [session]
+    if slug:
+        query += " AND slug = ?"
+        args.append(slug)
+    if project:
+        query += " AND project = ?"
+        args.append(project)
+    return store.db.execute(query, args).rowcount
+
+
 def holder(store: Store, project: str, slug: str) -> str:
     """The session that holds the ticket, or "" when none does."""
     found = store.db.execute(

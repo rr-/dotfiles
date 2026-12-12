@@ -542,3 +542,20 @@ class HoldTests(SessionCase):
         git(self.repo, "switch", "-q", "main")
         self.assertEqual(sessions.holder(self.store, "demo", "a"), "c1")
         self.assertFalse(self.hears("c2", "a"))
+
+    def test_release_lets_go_of_one_ticket(self) -> None:
+        self.act("c1", "track_handoff", id="a", next="continue")
+        self.act("c1", "track_note", id="b", text="x")
+        self.act("c1", "track_release", id="a")
+        self.assertEqual(sessions.holder(self.store, "demo", "a"), "")
+        self.assertEqual(sessions.holder(self.store, "demo", "b"), "c1")
+        self.assertTrue(self.hears("c2", "a"))
+
+    def test_release_without_an_id_lets_go_of_everything(self) -> None:
+        self.act("c1", "track_handoff", id="a", next="continue")
+        self.act("c1", "track_note", id="b", text="x")
+        self.act("c2", "track_release")  # another session's release
+        self.assertEqual(sessions.holder(self.store, "demo", "a"), "c1")
+        self.act("c1", "track_release")
+        self.assertEqual(sessions.holder(self.store, "demo", "a"), "")
+        self.assertEqual(sessions.holder(self.store, "demo", "b"), "")

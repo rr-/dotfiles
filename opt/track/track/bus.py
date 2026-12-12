@@ -269,13 +269,24 @@ def acted_on(store: Any, row: Any, payload: dict[str, Any]) -> None:
     and the ticket of its own branch (sessions.py, rule 4)."""
     from . import sessions
 
-    if row["item"] is not None:
+    tool_name = str(payload.get("tool_name") or "")
+    if row["item"] is not None and not tool_name.endswith("track_release"):
         item = store.item(row["item"])
         if item is not None and item["kind"] == "ticket":
             sessions.take(store, row["id"], item["project"], item["slug"])
     tool = str(payload.get("tool_name") or "").rsplit("__", 1)[-1]
     given = payload.get("tool_input") or {}
-    if tool not in HOLDING_TOOLS or not isinstance(given, dict):
+    if not isinstance(given, dict):
+        return
+    if tool == "track_release":
+        sessions.release(
+            store,
+            row["id"],
+            str(given.get("project") or ""),
+            str(given.get("id") or ""),
+        )
+        return
+    if tool not in HOLDING_TOOLS:
         return
     slug = str(given.get("id") or "")
     if not slug:

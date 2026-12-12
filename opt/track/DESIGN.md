@@ -368,7 +368,9 @@ split, a decision) or works on its branch, kept in the `claims` table.
 The latest session to act takes the ticket over. While the holder is
 alive and active within `CLAIM_HOURS`, the other sessions of its agent
 do not hear that ticket's news; tickets nobody holds reach every
-session in scope as before (sessions.py, rule 4).
+session in scope as before (sessions.py, rule 4). `track_release(id)`
+lets go of one ticket, `track_release()` of all the session's; the hook
+does it, since only the hook knows the session.
 
 ### 6.4 Retire and revive
 

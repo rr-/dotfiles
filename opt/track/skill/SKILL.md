@@ -79,6 +79,7 @@ track_move id [where other] [under]   among siblings (top, bottom, before, after
 track_bulk [add] [edits]          many tickets in one change ({id: {column: value}}, under=)
 track_new name [repos] [under]    a project, only when the user asked; owned by you
 track_owner project agent         hand a project and all under it to another agent
+track_release [id] [project]      stop holding a ticket (or all) so other sessions hear it
 track_retire / track_revive project   hide a finished workstream / bring it back
 track_rename_project name new     only when the user asked
 track_decision_ask question [options pick ticket context]   returns q12
