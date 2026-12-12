@@ -38,7 +38,11 @@ def point_at_our_theme() -> None:
 
 # PreToolUse hooks every session gets, wherever it runs
 GLOBAL_HOOKS = {
-    "Bash": [f"python3 {HOOKS_DIR / 'no_claude_attribution.py'}"],
+    "Bash": [
+        f"python3 {HOOKS_DIR / 'no_claude_attribution.py'}",
+        # agents' files on the desktop stay in agents-temp/agents-cold
+        f"python3 {HOOKS_DIR / 'desktop_paths.py'}",
+    ],
 }
 # no Co-Authored-By trailer, "Generated with Claude Code" or session link
 NO_ATTRIBUTION = {"commit": "", "pr": "", "sessionUrl": False}
