@@ -1,0 +1,25 @@
+# A video feedback tunnel, like a camera pointed at its own monitor. The
+# person stays in front; behind them each frame shows the last one,
+# zoomed in, turned and shifted in hue, so every earlier picture of them
+# spirals out and fades. Edited while running, this file and the shaders
+# reload: any texture whose description changes is made anew and starts
+# empty.
+
+output = "out"
+
+[sizes]
+signal = [960, 540]
+
+[textures]
+loop = { size = "signal", history = 2 }
+out = { size = "out", dtype = "f1" }
+
+[[pass]]
+shader = "feed"
+inputs = { camera = "camera", mask = "mask", last = "loop@1" }
+outputs = ["loop"]
+
+[[pass]]
+shader = "present"
+inputs = { loop = "loop" }
+outputs = ["out"]
