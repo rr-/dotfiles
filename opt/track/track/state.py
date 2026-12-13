@@ -161,6 +161,11 @@ def resolve(
     if unread is not None and claim not in (Word.DONE, Word.NONE):
         count, at = unread
         said = "a review reply" if count == 1 else f"{count} review replies"
+        if claim == Word.USER and reason == REVIEW:
+            # A handoff for review outranks replies on its older threads:
+            # showing only "read" hid that the work was ready.
+            ready = why or "ready for your review"
+            return State(Word.USER, REVIEW, f"{ready}, and {said} to read", since)
         return State(Word.USER, "read", f"{said} to read in git review", at)
     if thread is not None:
         at = thread["messages"][-1]["created"]

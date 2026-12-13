@@ -608,6 +608,36 @@ def test_an_agents_review_reply_is_the_users_to_read(store, tmp_path) -> None:
     assert ticket_state(store, "a").word == "agent"
 
 
+def test_a_review_handoff_outranks_unread_replies(store, tmp_path) -> None:
+    # Replies on older threads showed the ticket as only "read", and the
+    # user waited an hour without knowing the review was ready.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("base\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Base")
+    git(repo, "switch", "-qc", "pr/a")
+    seed(store, "demo", PLAN, repos=[str(repo)])
+    ctx = reviews.Context(str(repo), str(repo), "pr/a")
+    reviews.append(store, ctx, COMMENT)
+    reviews.reply(store, "c1", "because")
+    reviews.reply(store, "c1", "and more")
+    changes.handoff(
+        store,
+        store.load("demo"),
+        "a",
+        "done",
+        next="review",
+        branch="pr/a",
+        range="main..pr/a",
+    )
+    found = ticket_state(store, "a")
+    assert (found.word, found.reason) == ("user", "review")
+    assert found.glyph() == "👁"
+    assert found.why == "ready for your review, and a review reply to read"
+
+
 def test_approving_every_commit_settles_replies_before_it(store, tmp_path) -> None:
     # A thread on a commit dropped from the branch has no page in git
     # review: its reply could never be seen, and stayed unread after the
