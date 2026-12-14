@@ -64,8 +64,21 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(states.resolve("agent", "land", mrs=merged).word, "agent")
         self.assertEqual(states.resolve("todo", mrs=merged).word, "todo")
         queued = ({"state": "open", "merge_queued": True},)
-        got = states.resolve("user", "review", mrs=queued)
+        got = states.resolve("agent", "land", mrs=queued)
         self.assertEqual((got.word, got.glyph(), got.merging), ("agent", "🔀", True))
+
+    def test_a_handoff_for_review_outranks_a_queued_merge(self) -> None:
+        # th09/ex-attack: rewritten after its approval and handed back for
+        # review while #647 sat on auto-merge; the board said MERGE.
+        queued = ({"state": "open", "merge_queued": True},)
+        got = states.resolve("user", "review", mrs=queued)
+        self.assertEqual((got.word, got.reason), ("user", "review"))
+
+    def test_auto_merge_on_red_checks_or_a_conflict_is_not_merging(self) -> None:
+        for stuck in ({"pipeline": "failed"}, {"conflicts": True}):
+            queued = ({"state": "open", "merge_queued": True, **stuck},)
+            got = states.resolve("agent", "land", mrs=queued)
+            self.assertEqual((got.word, got.reason), ("agent", "land"))
 
     def test_glyphs_follow_the_identity(self) -> None:
         cfg = config.parse(tomllib.loads((ROOT / "config.example.toml").read_text()))

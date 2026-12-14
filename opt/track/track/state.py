@@ -175,10 +175,13 @@ def resolve(
     replying = [d for d in decisions if d.status == "open" and not d.active]
     if replying and claim not in (Word.DONE, Word.NONE):
         return State(Word.AGENT, "reply", f"{replying[0].id}: your reply waits", since)
-    if mrs and claim in LIVE:
+    if mrs and claim in LIVE and not (claim == Word.USER and reason == REVIEW):
         # A merge never counts as done here: sync's remote.landed stores
         # done once all the ticket's work is in, so the word and dot agree.
-        if any(m.get("merge_queued") and m.get("state") == "open" for m in mrs):
+        # A handoff for review outranks it: a rewritten branch needs the
+        # user's eyes again, whatever auto-merge waits for. Auto-merge on
+        # red checks or a conflict merges nothing, so it is not merging.
+        if any(merging(m) for m in mrs):
             return State(Word.AGENT, "merging", "merge queued", since)
     if not claim:
         return State(Word.DONE, since=since, own=False)
@@ -186,6 +189,17 @@ def resolve(
     if word == Word.USER and reason == REVIEW and not why:
         why = "ready for your review"
     return State(word, reason, why, since)
+
+
+def merging(mr: dict[str, Any]) -> bool:
+    """An open change request queued to merge that can: not on a failed
+    pipeline or a conflict, which auto-merge waits behind for good."""
+    return (
+        bool(mr.get("merge_queued"))
+        and mr.get("state") == "open"
+        and mr.get("pipeline") != "failed"
+        and not mr.get("conflicts")
+    )
 
 
 # Remote items
