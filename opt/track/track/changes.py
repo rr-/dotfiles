@@ -422,7 +422,7 @@ def move_under(
         raise TrackError(
             "an item goes under a ticket or a project, not a change request"
         )
-    parents = tree.Parents(store, config.load())
+    parents = tree.parents_of(store, config.load())
     if target["id"] == row["id"] or row["id"] in parents.ancestors(target["id"]):
         raise TrackError(f"{under} is {name} or under it; that would make a cycle")
     store.event(row["id"], "place", {"under": target["id"], "key": under})

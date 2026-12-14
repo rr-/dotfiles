@@ -25,7 +25,7 @@ from . import messages
 from . import remote as rem
 from . import state as states
 from .config import Config
-from .store import Store
+from .store import STATE_COLUMNS, Store, retired_among
 
 NO_PROJECT = "No project"
 NO_TICKET = "No ticket"
@@ -53,8 +53,9 @@ def heading(remote: dict, key: str) -> tuple[str, str]:
 
 
 class Parents:
-    """parent_of for every item, worked out once per look; computed on read
-    like state. The first rule that names a parent present in the DB wins:
+    """parent_of for every item, worked out by the write that can move one
+    (derive.py) and read back by stored(). The first rule that names a
+    parent present in the DB wins:
 
     1. placed by hand (track_move under=), until moved again or cleared;
     2. a local ticket: its parent in the plan, else its project;
@@ -71,8 +72,8 @@ class Parents:
     def __init__(
         self, store: Store, cfg: Config, links: rem.Graph | None = None
     ) -> None:
-        self.cfg = cfg
-        self.links = links or rem.graph(store)
+        self.store, self.cfg = store, cfg
+        self.given = links
         every = store.items.every()
         self.rows = {r["id"]: r for r in every if r["deleted"] is None}
         self.up_column = {r["id"]: r["parent"] for r in every}
@@ -88,6 +89,46 @@ class Parents:
         for event in store.events.placed():
             self.placed[event["item"]] = json.loads(event["payload"]).get("under")
         self.found: dict[int, Up] = {}
+        # Each item's stored tab and routed project when read from the
+        # store; empty when worked out here.
+        self.placement: dict[int, tuple[str, str | None]] = {}
+
+    @classmethod
+    def stored(
+        cls,
+        store: Store,
+        cfg: Config,
+        links: rem.Graph | None,
+        routed: list[str] | None = None,
+    ) -> Parents | None:
+        """The placements the store holds, as the last write that could move
+        an item left them (derive.py); None when some are missing. With
+        routed, only the remote items routed into those projects and what
+        is above them."""
+        if not states.stored(store, cfg):
+            return None
+        rows = store.items.places(routed)
+        found = cls.__new__(cls)
+        found.store, found.cfg = store, cfg
+        found.given = links
+        found.rows = {r["id"]: r for r in rows}
+        found.up_column = {r["id"]: r["parent"] for r in rows}
+        found.keys = {}
+        found.projects = {r["project"]: r["id"] for r in rows if r["kind"] == "project"}
+        found.placed = {}
+        found.placement = {r["id"]: (r["tab"], r["routed"]) for r in rows}
+        found.found = {
+            r["id"]: r["up_item"] if r["up_item"] is not None else r["up_heading"]
+            for r in rows
+        }
+        return found
+
+    @property
+    def links(self) -> rem.Graph:
+        """The links, read only when a walk needs them: stored places don't."""
+        if self.given is None:
+            self.given = rem.graph(self.store)
+        return self.given
 
     def of(self, item: int) -> Up:
         if item not in self.found:
@@ -270,33 +311,149 @@ def by_rank(nodes: list[Node]) -> list[Node]:
     return sorted(nodes, key=lambda n: n.state.rank())
 
 
+def parents_of(
+    store: Store,
+    cfg: Config,
+    links: rem.Graph | None = None,
+    routed: list[str] | None = None,
+) -> Parents:
+    """Where every item sits (as stored: with routed, only the remote items
+    routed into those projects and what is above them), else worked out."""
+    return Parents.stored(store, cfg, links, routed) or Parents(store, cfg, links)
+
+
 def groups(
-    store: Store, cfg: Config, identity: str | None = None, buried: bool = False
+    store: Store,
+    cfg: Config,
+    identity: str | None = None,
+    buried: bool = False,
+    focus: frozenset[str] = frozenset(),
 ) -> list[Group]:
     """NOW's groups, most pressing first; buried items, and change requests
-    the user approved as a reviewer, only on asking. Kept while the
-    database stays as it was: callers must not change them."""
+    the user approved as a reviewer, only on asking. With a focus (tab
+    names) only the groups holding an item in those tabs are whole: the
+    caller keeps only those items. Kept while the database stays as it
+    was: callers must not change them."""
     return states.with_config(
         store,
         cfg,
-        ("groups", identity, buried),
-        lambda: find_groups(store, cfg, identity, buried),
+        ("groups", identity, buried, focus),
+        lambda: find_groups(store, cfg, identity, buried, focus),
     )
 
 
+@dataclass
+class Scope:
+    """What NOW is arranged from."""
+
+    # Each local project shown: name, identity, own state, tickets.
+    projects: list[tuple[str, str, states.State, list[states.Leaf]]]
+    # Remote items and their states, tickets first, each by id.
+    balls: list[tuple[sqlite3.Row, states.State]]
+    hidden: set[int]  # buried, or approved by the user as a reviewer
+    # The items linked to an item that sit under it, by id.
+    under: dict[int, list[int]]
+
+
 def find_groups(
-    store: Store, cfg: Config, identity: str | None, buried: bool
+    store: Store,
+    cfg: Config,
+    identity: str | None,
+    buried: bool,
+    focus: frozenset[str] = frozenset(),
 ) -> list[Group]:
+    if states.stored(store, cfg):
+        return arrange(stored_scope(store, identity, buried, focus), buried)
+    return arrange(work_out_scope(store, cfg, identity), buried)
+
+
+def work_out_scope(store: Store, cfg: Config, identity: str | None) -> Scope:
+    """Every item NOW may show, its state and place worked out."""
     links = rem.graph(store)
-    parents = Parents(store, cfg, links)
+    parents = parents_of(store, cfg, links)
     waits = messages.waiting(store)
     balls = states.remote_states(store, cfg, identity, links)
-    by_id = {row["id"]: (row, found) for row, found, _, _ in balls}
+    grave = rem.buried(store)
     hidden = {
-        row["id"]
-        for row, found, _, _ in balls
-        if found.reviewed or rem.burial(store, row["id"]) is not None
+        row["id"] for row, found, _, _ in balls if found.reviewed or row["id"] in grave
     }
+    retired = store.retired()
+    projects = []
+    for name in store.projects(identity):
+        if name in retired:
+            continue
+        own, leaves = states.project_states(store, name, links, waits)
+        projects.append((name, store.identity(name), own, leaves))
+    under: dict[int, list[int]] = {}
+    for item in parents.rows:
+        for other in sorted(links.of(item)):
+            if other in parents.rows and parents.of(other) == item:
+                under.setdefault(item, []).append(other)
+    return Scope(projects, [(r, b) for r, b, _, _ in balls], hidden, under)
+
+
+def stored_scope(
+    store: Store, identity: str | None, buried: bool, focus: frozenset[str]
+) -> Scope:
+    """The items NOW may show, as stored (derive.py). With a focus, only
+    what the groups of the focused tabs' items take: the remote tickets
+    of their headings, every change request, and each one's ticket."""
+    if focus:
+        first = store.items.shown(identity, buried, tabs=sorted(focus), mrs=True)
+        mrs = [r for r in first if r["kind"] == "mr"]
+        ups = store.items.shown(
+            identity, buried, ids=sorted({r["up_item"] for r in mrs} - {None})
+        )
+        # A focused change request's group is its ticket's.
+        held = {r["up_item"] for r in mrs if r["tab"] in focus}
+        named = [
+            r
+            for r in [*first, *ups]
+            if r["kind"] == "ticket" and (r["tab"] in focus or r["id"] in held)
+        ]
+        names = {rem.remote_of(r).get("project") or NO_PROJECT for r in named}
+        if NO_PROJECT in names:
+            names.add("")
+        rows = {r["id"]: r for r in [*first, *ups]}
+        more = store.items.shown(identity, buried, headings=sorted(names))
+        rows.update((r["id"], r) for r in more)
+        found = sorted(rows.values(), key=lambda r: (r["kind"] != "ticket", r["id"]))
+    else:
+        found = store.items.shown(identity, buried)
+    balls = [(r, states.decode(state_of(r))) for r in found]
+    hidden = {r["id"] for r, b in balls if r["buried"] or b.reviewed}
+    under: dict[int, list[int]] = {}
+    for row in sorted(found, key=lambda r: r["id"]):
+        if row["up_linked"]:
+            under.setdefault(row["up_item"], []).append(row["id"])
+    return Scope(local_scope(store, identity), balls, hidden, under)
+
+
+def state_of(row: sqlite3.Row) -> tuple:
+    return tuple(row[c] for c in STATE_COLUMNS)
+
+
+def local_scope(
+    store: Store, identity: str | None
+) -> list[tuple[str, str, states.State, list[states.Leaf]]]:
+    """The identity's live projects but retired ones, with their tickets,
+    as stored."""
+    rows = store.items.projects()
+    retired = retired_among(rows)
+    plans = states.stored_plans(store.items.plan_leaves()) or {}
+    return [
+        (r["slug"], r["identity"], *plans[r["slug"]])
+        for r in rows
+        if (not identity or r["identity"] == identity) and r["slug"] not in retired
+    ]
+
+
+def arrange(scope: Scope, buried: bool) -> list[Group]:
+    """NOW's groups out of a scope: each project's tickets, each remote
+    ticket under its Linear project, the change requests under them, and
+    those under no ticket shown."""
+    by_id = {row["id"]: (row, found) for row, found in scope.balls}
+    hidden = scope.hidden
     out: dict[str, Group] = {}
 
     def group(name: str, due: str = "") -> Group:
@@ -305,13 +462,12 @@ def find_groups(
         return found
 
     def changes(item: int) -> list[Node]:
-        """The change requests linked to an item, closed ones left out."""
+        """The change requests linked to an item and under it (5.4), closed
+        ones left out."""
         found = []
-        for other in links.of(item):
+        for other in scope.under.get(item, []):
             if other not in by_id or (other in hidden and not buried):
                 continue
-            if parents.of(other) != item:
-                continue  # it sits under another of its tickets (5.4)
             row, mr_ball = by_id[other]
             # Closed ones and those the user has no part in stay out.
             if (
@@ -326,12 +482,7 @@ def find_groups(
         return any(n.state.live for n in nodes)
 
     placed: set[str] = set()
-    retired = store.retired()
-    for name in store.projects(identity):
-        if name in retired:
-            continue
-        who = store.identity(name)
-        project_ball, leaves = states.project_states(store, name, links, waits)
+    for name, who, project_ball, leaves in scope.projects:
         if project_ball.own:
             group(name).nodes.append(
                 Node(who, name, "", "plan", project_ball.why, project_ball)
@@ -351,7 +502,7 @@ def find_groups(
             group(name).nodes += [node, *under]
             placed |= {n.ticket for n in under}
 
-    for row, found, _, _ in balls:
+    for row, found in scope.balls:
         if row["kind"] != "ticket":
             continue
         if row["id"] in hidden and not buried:
@@ -390,7 +541,7 @@ def find_groups(
 
     loose = [
         mr_node(row, found, row["id"] in hidden)
-        for row, found, _, _ in balls
+        for row, found in scope.balls
         if row["kind"] == "mr"
         and row["ext_key"] not in placed
         and found.live

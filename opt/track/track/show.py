@@ -142,7 +142,7 @@ def local_facts(store: Store, row: sqlite3.Row) -> list[tuple[str, str]]:
     branches = store.links.branches(row["id"])
     if branches:
         out.append(("branch", ", ".join(branches)))
-    for other in sorted(rem.graph(store).of(row["id"])):
+    for other in rem.linked(store, row["id"]):
         mr = store.item(other)
         if mr is None or mr["deleted"] or mr["kind"] != "mr":
             continue
@@ -194,7 +194,7 @@ def detail(
     )
     if not head:
         lines = []
-    linked = [store.item(o) for o in sorted(rem.graph(store).of(row["id"]))]
+    linked = [store.item(o) for o in rem.linked(store, row["id"])]
     if linked:
         lines += ["", "## Linked", ""]
         for other in linked:
@@ -228,7 +228,7 @@ def detail(
 
 def as_dict(store: Store, cfg: Config, row: sqlite3.Row) -> dict[str, Any]:
     b = states.of_row(store, cfg, row)
-    links = rem.graph(store).of(row["id"])
+    links = rem.linked(store, row["id"])
     return {
         "key": row["ext_key"],
         "ref": rem.label(row),

@@ -370,9 +370,7 @@ class FocusTests(DepthCase):
             lambda name, ticket: "",
             None,
             None,
-            now=lambda identity: live.focused_lines(
-                store, cfg, live.now_lines(store, cfg, identity), focus
-            ),
+            now=lambda identity: live.now_lines(store, cfg, identity, focus=focus),
             tabs=Tabs(
                 lambda: live.focused_tabs(tabs.tabs(store, cfg), focus),
                 lambda tab: [],

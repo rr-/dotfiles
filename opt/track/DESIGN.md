@@ -54,13 +54,20 @@ writer.
 
 | table | holds |
 |---|---|
-| `items` | projects, local tickets, remote tickets, change requests; one row each |
+| `items` | projects, local tickets, remote tickets, change requests; one row each, with what is derived from it |
 | `events` | append-only: everything that happened to an item |
 | `links` | item to item, branch or URL, and how the link was found |
 | `threads`, `messages` | decisions (q12), git review's code threads, messages on items, with their talk |
 | `sync_state` | each connector's cursor, last success and last error |
 | `sessions` | one row per agent session (section 12.3) |
-| `meta` | schema version and small facts such as when the last sync finished |
+| `meta` | schema version, the rules the derived columns follow, and small facts such as when the last sync finished |
+
+**One module holds the SQL.** `store.py` is the only module that
+speaks SQL (`tests/test_layering.py` checks): the store keeps the
+project and plan calls, and one store per table the rest
+(`store.items`, `store.events`, `store.links`, `store.threads`,
+`store.sessions`, `store.sync`, `store.reviewers`). Other modules ask
+them questions by name.
 
 **Events replace history.** The old store was a git repository of
 markdown plans that took hundreds of commits a day, each one an event
@@ -71,11 +78,43 @@ remote change), `review_*`, `action`, and one `change` event per tool
 call saying what it did. `track log PROJECT` prints them. A ticket's notes are its note
 and handoff events, newest first.
 
-**Nothing derived is stored.** State, parents, roll-ups, counts and
-links are worked out on read (sections 5, 6, 8). One function per
-question means no two views can disagree. The live view reloads once a
-second; about 500 items resolve well within that. If a redraw ever gets
-slow, cache per database version before storing derived state.
+**Derived state is stored by the write that changes it.** The live view
+looks every second and on every key, agents' hooks write between looks,
+and with a few thousand items working everything out on read stopped
+fitting. Each `items` row carries what follows from the data:
+
+| columns | hold |
+|---|---|
+| `st_word`, `st_reason`, `st_why`, `st_since`, `st_own` | its state (section 5); a group's is its roll-up |
+| `st_shown`, `st_where` | a remote item's line in NOW: shown itself, and how it is named |
+| `up_item`, `up_heading` | its parent (section 6.2): an item, or a heading |
+| `tab`, `routed` | the tab it is in; the project a remote item routes into |
+| `up_linked`, `linked` | it is linked to its parent; the items linked to it (section 8) |
+| `buried` | a bury hides it |
+
+Per-connection TEMP triggers on `items`, `events`, `links`, `threads`
+and `messages` note what each write touched: items, their projects, the
+refs links name, and the kind of write. `sessions` and claims have no
+triggers: an agent's heartbeat derives nothing. Before `atomic()`
+commits, `derive.follow` works out again every touched item, every item
+linked to one (a ticket's state follows its change requests', a change
+request's place its tickets'), every touched project whole, and each
+touched item's burial; a write that can move items (an item row, a
+link, a placing) works out every place, as one move can carry a whole
+branch. It stores only what changed. A write and its consequences
+commit together: no reader sees one without the other.
+
+The rules come from the config too, so `meta` keeps a fingerprint of
+what the stored columns depend on there (each identity's rules, which
+project claims and nests what) and of what `derive.py` stores. When it
+differs, the next write works out everything again.
+
+Readers take the stored columns when the fingerprint matches, every
+live item has them and their own transaction has not written since;
+else they work everything out with the functions `derive.py` uses, so
+the two cannot disagree. Tab counts are one aggregate over `tab` and
+the state; NOW and each tab read only their rows and the columns they
+draw (`store.items.shown`), never every remote payload.
 
 **Backups.** The first run of each day copies the file with `VACUUM
 INTO` to `~/.config/track/backups/inbox-YYYY-MM-DD.sqlite` and drops
@@ -311,7 +350,8 @@ fold defaults keep the screen to what is live.
 
 ### 6.2 Any depth
 
-Where an item sits is worked out on read by `tree.Parents`, like state.
+Where an item sits is worked out by `tree.Parents` and, like state,
+stored by the write that moves it (section 2).
 The first rule that names a parent present in the store wins:
 
 1. **placed by hand**: `track_move(id, under=...)` records a `place`

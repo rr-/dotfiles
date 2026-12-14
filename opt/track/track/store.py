@@ -36,7 +36,7 @@ from .markdown import (
 )
 from .model import Plan, Row, TrackError, Word
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 DEFAULT_HEADER = ["id", "parent", "item", "size", "status"]
 # Row columns the items table holds itself; any other goes to extra.
 COLUMN_FIELDS = {
@@ -243,6 +243,99 @@ def stamp(at: str) -> str:
     return at[:16].replace("T", " ")
 
 
+# What derive.py stores on each item: its state (st_*; st_word NULL until
+# worked out); where it sits (up_item or up_heading, its tab, the project a
+# remote item routes into, whether it is linked to the item it sits under,
+# and the ids of the items linked to it, as JSON; tab NULL until worked
+# out); and whether a bury hides it.
+STATE_COLUMNS = (
+    "st_word",
+    "st_reason",
+    "st_why",
+    "st_since",
+    "st_own",
+    "st_shown",
+    "st_where",
+)
+PLACE_COLUMNS = ("up_item", "up_heading", "tab", "routed", "up_linked", "linked")
+DERIVED_COLUMNS = (
+    ("st_word", "TEXT"),
+    ("st_reason", "TEXT"),
+    ("st_why", "TEXT"),
+    ("st_since", "TEXT"),
+    ("st_own", "INTEGER"),
+    ("st_shown", "INTEGER"),
+    ("st_where", "TEXT"),
+    ("up_item", "INTEGER"),
+    ("up_heading", "TEXT"),
+    ("tab", "TEXT"),
+    ("routed", "TEXT"),
+    ("up_linked", "INTEGER"),
+    ("linked", "TEXT"),
+    ("buried", "INTEGER"),
+)
+# A remote payload as a look shows it: only what its rows draw.
+SHOWN_REMOTE = ("ref", "url", "project", "target", "pipeline", "approvals")
+
+# What a write touched, for the derived state to follow before its commit
+# (section 2 of DESIGN.md). TEMP: each connection records its own writes.
+# Every table a state is worked out from; sessions and claims are not.
+WATCH = """
+CREATE TEMP TABLE IF NOT EXISTS deriving (flag INTEGER);
+CREATE TEMP TABLE IF NOT EXISTS touched (
+    item    INTEGER,
+    project TEXT,
+    ref     TEXT,             -- what a link names
+    kind    TEXT              -- item, link, thread, or the event's kind
+);
+CREATE TEMP TRIGGER IF NOT EXISTS touch_item_add AFTER INSERT ON main.items
+BEGIN INSERT INTO touched VALUES (NEW.id, NEW.project, NULL, 'item'); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_item_change AFTER UPDATE ON main.items
+WHEN NOT EXISTS (SELECT 1 FROM temp.deriving)
+BEGIN
+    INSERT INTO touched VALUES (NEW.id, NEW.project, NULL, 'item');
+    INSERT INTO touched VALUES (NULL, OLD.project, NULL, 'item');
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_item_drop AFTER DELETE ON main.items
+BEGIN INSERT INTO touched VALUES (NULL, OLD.project, NULL, 'item'); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_event AFTER INSERT ON main.events
+BEGIN INSERT INTO touched VALUES (NEW.item, NULL, NULL, NEW.kind); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_link_add AFTER INSERT ON main.links
+BEGIN INSERT INTO touched VALUES (NEW.item, NULL, NEW.other, 'link'); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_link_change AFTER UPDATE ON main.links
+BEGIN
+    INSERT INTO touched VALUES (OLD.item, NULL, OLD.other, 'link');
+    INSERT INTO touched VALUES (NEW.item, NULL, NEW.other, 'link');
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_link_drop AFTER DELETE ON main.links
+BEGIN INSERT INTO touched VALUES (OLD.item, NULL, OLD.other, 'link'); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_thread_add AFTER INSERT ON main.threads
+BEGIN INSERT INTO touched VALUES (NEW.item, NULL, NULL, 'thread'); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_thread_change AFTER UPDATE ON main.threads
+BEGIN
+    INSERT INTO touched VALUES (OLD.item, NULL, NULL, 'thread');
+    INSERT INTO touched VALUES (NEW.item, NULL, NULL, 'thread');
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_thread_drop AFTER DELETE ON main.threads
+BEGIN INSERT INTO touched VALUES (OLD.item, NULL, NULL, 'thread'); END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_message_add AFTER INSERT ON main.messages
+BEGIN
+    INSERT INTO touched
+    SELECT item, NULL, NULL, 'thread' FROM threads WHERE id = NEW.thread;
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_message_change AFTER UPDATE ON main.messages
+BEGIN
+    INSERT INTO touched SELECT item, NULL, NULL, 'thread' FROM threads
+    WHERE id IN (OLD.thread, NEW.thread);
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS touch_message_drop AFTER DELETE ON main.messages
+BEGIN
+    INSERT INTO touched
+    SELECT item, NULL, NULL, 'thread' FROM threads WHERE id = OLD.thread;
+END;
+"""
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, isolation_level=None, timeout=10)
@@ -286,11 +379,16 @@ class SqliteStore:
         self.reviewers = ReviewerStore(self)
         self.depth = 0
         self.tx_at: str | None = None
+        self.tx_from = 0
         self.project_touched = ""
         # What memo() keeps, and the database's version it was read at.
         self.memos: dict[Any, Any] = {}
         self.memo_version: tuple[int, int] | None = None
+        # Writes are watched once migrated: the triggers name its columns.
+        self.watching = False
         self.migrate()
+        self.db.executescript(WATCH)
+        self.watching = True
 
     def memo(self, key: Any, compute: Callable[[], Any]) -> Any:
         """compute(), kept while the database stays as it was read: until
@@ -363,6 +461,21 @@ class SqliteStore:
                     for statement in MIGRATE_CLAIMS:
                         self.db.execute(statement)
                     self.db.execute("PRAGMA user_version=10")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 11:
+            with self.atomic():
+                if self.db.execute("PRAGMA user_version").fetchone()[0] < 11:
+                    columns = {
+                        r[1] for r in self.db.execute("PRAGMA table_info(items)")
+                    }
+                    # Each item's state, and where it sits, as worked out at
+                    # the last write that could change them (derive.py).
+                    for column, kind in DERIVED_COLUMNS:
+                        if column not in columns:
+                            self.db.execute(
+                                f"ALTER TABLE items ADD COLUMN {column} {kind}"
+                            )
+                    self.db.execute("PRAGMA user_version=11")
+            # Filled by the first write, which finds no config fingerprint.
 
     def migrate_9(self) -> None:
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(links)")}
@@ -415,7 +528,40 @@ class SqliteStore:
                 self.db.execute(f"PRAGMA user_version={number}")
 
     def close(self) -> None:
+        # A write outside atomic() left its touches for the next commit.
+        if self.watching and self.touched_any():
+            with self.atomic():
+                pass
+        self.watching = False
         self.db.close()
+
+    def touched_any(self) -> bool:
+        if not self.watching:
+            return False
+        return self.db.execute("SELECT 1 FROM touched LIMIT 1").fetchone() is not None
+
+    def pending(self) -> bool:
+        """This transaction wrote what the stored derived state does not
+        follow yet."""
+        return self.db.in_transaction and self.touched_any()
+
+    def take_touched(self) -> tuple[set[int], set[str], set[str], set[str]]:
+        """What this connection's writes touched since the last take:
+        items, projects, link refs, and the kinds of write."""
+        items: set[int] = set()
+        projects: set[str] = set()
+        refs: set[str] = set()
+        kinds: set[str] = set()
+        for item, project, ref, kind in self.db.execute("SELECT * FROM touched"):
+            if item is not None:
+                items.add(item)
+            if project:
+                projects.add(project)
+            if ref:
+                refs.add(ref)
+            kinds.add(kind)
+        self.db.execute("DELETE FROM touched")
+        return items, projects, refs, kinds
 
     def set_busy_timeout(self, ms: int) -> None:
         self.db.execute(f"PRAGMA busy_timeout={ms}")
@@ -431,6 +577,9 @@ class SqliteStore:
             self.db.execute("BEGIN IMMEDIATE")
             # One call, one moment: its events share the time.
             self.tx_at = now()
+            # The newest event before this transaction's own: derive.py
+            # checks every writer since its last follow followed too.
+            self.tx_from = self.events.last_id()
         self.depth += 1
         try:
             yield
@@ -440,10 +589,27 @@ class SqliteStore:
                 self.tx_at = None
                 self.db.execute("ROLLBACK")
             raise
+        if self.depth == 1:
+            try:
+                self.follow()
+            except BaseException:
+                self.depth, self.tx_at = 0, None
+                self.db.execute("ROLLBACK")
+                raise
         self.depth -= 1
         if self.depth == 0:
             self.tx_at = None
             self.db.execute("COMMIT")
+
+    def follow(self) -> None:
+        """Brings the derived state of what this transaction touched up to
+        date, inside it: the write and its consequences commit together."""
+        if not self.touched_any():
+            return
+        # derive works states out with state.py, which imports this module.
+        from . import derive
+
+        derive.follow(self, *self.take_touched())
 
     # Events
 
@@ -643,21 +809,7 @@ class SqliteStore:
 
     def retired(self) -> set[str]:
         """The retired projects (none·retired), with every project under one."""
-        rows = self.db.execute(
-            "SELECT id, slug, parent, state, reason FROM items"
-            " WHERE kind = 'project' AND deleted IS NULL"
-        ).fetchall()
-        by_id = {r["id"]: r for r in rows}
-        found = set()
-        for row in rows:
-            up, seen = row, set()
-            while up is not None and up["id"] not in seen:
-                if (up["state"], up["reason"]) == ("none", "retired"):
-                    found.add(row["slug"])
-                    break
-                seen.add(up["id"])
-                up = by_id.get(up["parent"])
-        return found
+        return retired_among(self.items.projects())
 
     def retire(self, name: str) -> None:
         """Marks the project none·retired and records what it was, which
@@ -1057,12 +1209,21 @@ class SqliteStore:
 
     # Decisions
 
-    def decision(self, thread: sqlite3.Row) -> Decision:
-        item = self.item(thread["item"])
-        messages = self.db.execute(
-            "SELECT author, text, at FROM messages WHERE thread = ? ORDER BY at, id",
-            (thread["id"],),
-        ).fetchall()
+    def decision(
+        self,
+        thread: sqlite3.Row,
+        item: sqlite3.Row | dict[str, Any] | None = None,
+        messages: list[sqlite3.Row] | None = None,
+    ) -> Decision:
+        """A decision thread as a Decision; its item and messages read here
+        unless given."""
+        item = item or self.item(thread["item"])
+        if messages is None:
+            messages = self.db.execute(
+                "SELECT author, text, at FROM messages WHERE thread = ?"
+                " ORDER BY at, id",
+                (thread["id"],),
+            ).fetchall()
         return Decision(
             id=f"q{thread['num']}",
             question=thread["question"],
@@ -1082,11 +1243,27 @@ class SqliteStore:
     def decisions(self, name: str) -> list[Decision]:
         """A project's decisions in the order they were asked."""
         found = self.db.execute(
-            "SELECT t.* FROM threads t JOIN items i ON i.id = t.item"
+            "SELECT t.*, i.slug, i.kind AS item_kind, i.project FROM threads t"
+            " JOIN items i ON i.id = t.item"
             " WHERE i.project = ? AND t.kind = 'decision' ORDER BY t.num",
             (name,),
         ).fetchall()
-        return [self.decision(t) for t in found]
+        said: dict[int, list[sqlite3.Row]] = {}
+        for m in self.db.execute(
+            "SELECT m.thread, m.author, m.text, m.at FROM messages m"
+            " JOIN threads t ON t.id = m.thread JOIN items i ON i.id = t.item"
+            " WHERE i.project = ? AND t.kind = 'decision' ORDER BY m.at, m.id",
+            (name,),
+        ):
+            said.setdefault(m["thread"], []).append(m)
+        return [
+            self.decision(
+                t,
+                {"slug": t["slug"], "kind": t["item_kind"], "project": t["project"]},
+                said.get(t["id"], []),
+            )
+            for t in found
+        ]
 
     def save_decisions(self, name: str, decisions: list[Decision]) -> None:
         """Writes each decision; new ones, new messages and settlements are events."""
@@ -1208,6 +1385,43 @@ Store = SqliteStore
 DatabaseError = sqlite3.Error
 
 
+def retired_among(rows: list[sqlite3.Row]) -> set[str]:
+    """Of the projects' rows, the retired ones and every one under them."""
+    by_id = {r["id"]: r for r in rows}
+    found = set()
+    for row in rows:
+        up, seen = row, set()
+        while up is not None and up["id"] not in seen:
+            if (up["state"], up["reason"]) == ("none", "retired"):
+                found.add(row["slug"])
+                break
+            seen.add(up["id"])
+            up = by_id.get(up["parent"])
+    return found
+
+
+# The newest bury, unbury or resurface of the item a row names is a bury.
+BURIED = (
+    "coalesce((SELECT kind FROM events WHERE item = items.id"
+    " AND kind IN ('bury', 'unbury', 'resurface') ORDER BY id DESC LIMIT 1)"
+    " = 'bury', 0)"
+)
+
+# What a look reads of an item: no bodies, the payload cut to SHOWN_REMOTE.
+SHOWN = (
+    "id, identity, kind, source, ext_key, project, slug, parent, title, state,"
+    f" deleted, {', '.join(STATE_COLUMNS)}, {', '.join(PLACE_COLUMNS)}, buried,"
+    " json_object("
+    + ", ".join(f"'{k}', remote -> '$.{k}'" for k in SHOWN_REMOTE)
+    + ") AS remote"
+)
+SHOWN_REMOTE_ITEMS = (
+    "kind IN ('ticket', 'mr') AND source != 'local' AND deleted IS NULL"
+)
+# Hidden from NOW: buried, or approved by the user as a reviewer.
+HIDDEN = "(buried OR (st_own AND st_word = 'other' AND st_reason = 'reviewed'))"
+
+
 class Table:
     def __init__(self, store: SqliteStore) -> None:
         self.store = store
@@ -1215,6 +1429,241 @@ class Table:
 
 
 class ItemStore(Table):
+    def states(self, ids: list[int] | None = None) -> dict[int, tuple]:
+        """Each item's stored state (STATE_COLUMNS), all or those ids'."""
+        query = (
+            f"SELECT id, {', '.join(STATE_COLUMNS)} FROM items"
+            " WHERE st_word IS NOT NULL"
+        )
+        if ids is None:
+            return {r[0]: tuple(r[1:]) for r in self.db.execute(query)}
+        found: dict[int, tuple] = {}
+        for at in range(0, len(ids), 500):
+            chunk = ids[at : at + 500]
+            marks = ",".join("?" * len(chunk))
+            for r in self.db.execute(query + f" AND id IN ({marks})", chunk):
+                found[r[0]] = tuple(r[1:])
+        return found
+
+    def set_states(self, found: dict[int, tuple]) -> None:
+        """Stores worked-out states that differ from the stored ones."""
+        self.set_derived(STATE_COLUMNS, found, self.states(list(found)))
+
+    def placements(self) -> list[sqlite3.Row]:
+        """Every live item with where it sits (PLACE_COLUMNS)."""
+        return self.db.execute(
+            f"SELECT id, {', '.join(PLACE_COLUMNS)} FROM items"
+            " WHERE deleted IS NULL ORDER BY id"
+        ).fetchall()
+
+    def places(self, routed: list[str] | None = None) -> list[sqlite3.Row]:
+        """What a walk up the stored tree reads of every live item; with
+        routed, only of the remote items routed into those projects and
+        the items above them."""
+        columns = (
+            "id, kind, source, project, slug, parent, up_item, up_heading, tab,"
+            " routed FROM items WHERE deleted IS NULL"
+        )
+        if routed is None:
+            return self.db.execute(f"SELECT {columns} ORDER BY id").fetchall()
+        marks = ",".join("?" * len(routed))
+        return self.db.execute(
+            "WITH RECURSIVE chain(id) AS (SELECT id FROM items"
+            f" WHERE routed IN ({marks}) UNION SELECT i.up_item FROM items i"
+            " JOIN chain ON i.id = chain.id WHERE i.up_item IS NOT NULL)"
+            f" SELECT {columns} AND id IN chain ORDER BY id",
+            routed,
+        ).fetchall()
+
+    def set_placements(self, found: dict[int, tuple]) -> None:
+        """Stores worked-out placements that differ from the stored ones."""
+        old = {
+            r["id"]: tuple(r[c] for c in PLACE_COLUMNS)
+            for r in self.placements()
+            if r["tab"] is not None
+        }
+        self.set_derived(PLACE_COLUMNS, found, old)
+
+    def set_derived(
+        self, columns: tuple[str, ...], found: dict[int, tuple], old: dict[int, tuple]
+    ) -> None:
+        changed = [(*v, id) for id, v in found.items() if old.get(id) != v]
+        if not changed:
+            return
+        sets = ", ".join(f"{c} = ?" for c in columns)
+        with self.store.atomic():
+            # Flagged, so the change triggers let derived writes pass.
+            self.db.execute("INSERT INTO deriving VALUES (1)")
+            try:
+                self.db.executemany(f"UPDATE items SET {sets} WHERE id = ?", changed)
+            finally:
+                self.db.execute("DELETE FROM deriving")
+
+    def set_buried(self, ids: set[int] | None = None) -> None:
+        """Stores whether a bury hides each of those items, every item when
+        None."""
+        query = f"SELECT id, buried, {BURIED} FROM items"
+        if ids is None:
+            rows = self.db.execute(query).fetchall()
+        else:
+            rows = self.chunked(query + " WHERE id IN ({})", sorted(ids))
+        self.set_derived(
+            ("buried",), {r[0]: (r[2],) for r in rows}, {r[0]: (r[1],) for r in rows}
+        )
+
+    def buried(self) -> set[int] | None:
+        """The items a bury hides, as stored; None when some are not."""
+        found: set[int] = set()
+        for id, buried in self.db.execute(
+            "SELECT id, buried FROM items WHERE buried IS NOT 0"
+        ):
+            if buried is None:
+                return None
+            found.add(id)
+        return found
+
+    def linked(self, item: int) -> list[int] | None:
+        """The items linked to one, as stored; None when not."""
+        found = self.db.execute(
+            "SELECT linked FROM items WHERE id = ? AND deleted IS NULL", (item,)
+        ).fetchone()
+        return None if found is None or found[0] is None else json.loads(found[0])
+
+    def whole(self) -> bool:
+        """Every live item has its state, place and burial stored."""
+        return (
+            self.db.execute(
+                "SELECT 1 FROM items WHERE deleted IS NULL AND (st_word IS NULL"
+                " OR tab IS NULL OR buried IS NULL) LIMIT 1"
+            ).fetchone()
+            is None
+        )
+
+    def projects(self) -> list[sqlite3.Row]:
+        """Every live project's row, without its plan prose, by name."""
+        return self.db.execute(
+            "SELECT id, slug, parent, identity, owner, state, reason, repos"
+            " FROM items WHERE kind = 'project' AND deleted IS NULL ORDER BY slug"
+        ).fetchall()
+
+    def tab_counts(self, buried: bool, projects: list[str]) -> dict[str, tuple]:
+        """By stored tab, how many items wait on the user and how many of
+        them are reviews: remote items (buried ones only when asked) and
+        the leaf tickets of the named projects."""
+        marks = ",".join("?" * len(projects))
+        rows = self.db.execute(
+            "SELECT tab, count(*), sum(st_reason = 'review') FROM items"
+            " WHERE deleted IS NULL AND st_own AND st_word = 'user' AND ("
+            "(kind IN ('ticket', 'mr') AND source != 'local' AND (? OR NOT buried))"
+            f" OR (kind = 'ticket' AND source = 'local' AND project IN ({marks})"
+            " AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent = items.id"
+            " AND c.kind = 'ticket' AND c.project = items.project"
+            " AND c.deleted IS NULL))) GROUP BY tab",
+            (int(buried), *projects),
+        ).fetchall()
+        return {r[0]: (r[1], r[2]) for r in rows}
+
+    def remote_tabs(self) -> dict[tuple[str, str], str]:
+        """Each remote item's stored tab, by connector and key."""
+        return {
+            (r[0], r[1]): r[2]
+            for r in self.db.execute(
+                f"SELECT source, ext_key, tab FROM items WHERE {SHOWN_REMOTE_ITEMS}"
+            )
+        }
+
+    def remote_identities(self) -> set[str]:
+        return {
+            r[0]
+            for r in self.db.execute(
+                f"SELECT DISTINCT identity FROM items WHERE {SHOWN_REMOTE_ITEMS}"
+            )
+        }
+
+    def shown(
+        self,
+        identity: str | None = None,
+        hidden: bool = True,
+        routed: list[str] | None = None,
+        tabs: list[str] | None = None,
+        ids: list[int] | None = None,
+        up: list[int] | None = None,
+        headings: list[str] | None = None,
+        mrs: bool = False,
+    ) -> list[sqlite3.Row]:
+        """Remote items as a look reads them (SHOWN), tickets first, each by
+        id: the identity's; without those a bury or an approval hides
+        unless hidden; and only those routed into, in the tabs, with the
+        ids, under the items, of the headings (tickets: their Linear
+        project, '' for none) or the change requests named."""
+        where, args = [SHOWN_REMOTE_ITEMS], []
+        if identity:
+            where.append("identity = ?")
+            args.append(identity)
+        if not hidden:
+            where.append(f"NOT {HIDDEN}")
+        anyof = []
+        for column, values in (
+            ("routed", routed),
+            ("tab", tabs),
+            ("id", ids),
+            ("up_item", up),
+        ):
+            if values is not None:
+                anyof.append(f"{column} IN ({','.join('?' * len(values))})")
+                args += values
+        if headings is not None:
+            anyof.append(
+                "(kind = 'ticket' AND coalesce(remote ->> '$.project', '')"
+                f" IN ({','.join('?' * len(headings))}))"
+            )
+            args += headings
+        if mrs:
+            anyof.append("kind = 'mr'")
+        if anyof:
+            where.append("(" + " OR ".join(anyof) + ")")
+        return self.db.execute(
+            f"SELECT {SHOWN} FROM items WHERE {' AND '.join(where)}"
+            " ORDER BY kind != 'ticket', id",
+            args,
+        ).fetchall()
+
+    def plan_leaves(self, project: str | None = None) -> list[sqlite3.Row]:
+        """Every live local ticket and project, or the named project's, with
+        its stored state, and whether a ticket is a leaf (no live ticket of
+        its project under it); tickets in plan order."""
+        where = "" if project is None else " AND project = ?"
+        return self.db.execute(
+            "SELECT id, kind, project, slug, title, state, header,"
+            f" {', '.join(STATE_COLUMNS)}, tab, NOT EXISTS (SELECT 1 FROM items c"
+            " WHERE c.parent = items.id AND c.kind = 'ticket'"
+            " AND c.project = items.project AND c.deleted IS NULL) AS leaf"
+            " FROM items WHERE source = 'local' AND deleted IS NULL"
+            f" AND kind IN ('ticket', 'project'){where} ORDER BY project, pos, id",
+            () if project is None else (project,),
+        ).fetchall()
+
+    def chunked(self, query: str, ids: list) -> list[sqlite3.Row]:
+        """query, its {} an id list, for any number of ids."""
+        found: list[sqlite3.Row] = []
+        for at in range(0, len(ids), 500):
+            chunk = ids[at : at + 500]
+            found += self.db.execute(
+                query.format(",".join("?" * len(chunk))), chunk
+            ).fetchall()
+        return found
+
+    def by_ids(self, ids: set[int]) -> list[sqlite3.Row]:
+        found: list[sqlite3.Row] = []
+        listed = sorted(ids)
+        for at in range(0, len(listed), 500):
+            chunk = listed[at : at + 500]
+            marks = ",".join("?" * len(chunk))
+            found += self.db.execute(
+                f"SELECT * FROM items WHERE id IN ({marks}) ORDER BY id", chunk
+            ).fetchall()
+        return found
+
     def every(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM items").fetchall()
 
@@ -1422,6 +1871,10 @@ class ItemStore(Table):
 
 
 class EventStore(Table):
+    def last_id(self) -> int:
+        found = self.db.execute("SELECT MAX(id) FROM events").fetchone()[0]
+        return found or 0
+
     def add(
         self,
         item: int | None,

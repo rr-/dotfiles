@@ -22,7 +22,7 @@ from . import remote as rem
 from . import state as states
 from . import tree
 from .config import Config
-from .store import Store
+from .store import Store, retired_among
 
 NOW = "NOW"
 
@@ -94,6 +94,45 @@ def matched(cfg: Config, row: sqlite3.Row) -> str | None:
     return None
 
 
+class Projects:
+    """The store's projects and the config's, read once: what nests in
+    what, each one's tab, identity and owner, and which are retired."""
+
+    def __init__(self, store: Store, cfg: Config) -> None:
+        self.cfg = cfg
+        rows = store.items.projects()
+        self.rows = {r["slug"]: r for r in rows}
+        self.names = list(self.rows)  # the store's, by name
+        self.retired = retired_among(rows)
+        self.slugs = {r["id"]: r["slug"] for r in rows}
+        self.top: dict[str, str] = {}
+        for name in [*self.names, *(n for n in cfg.projects if n not in self.rows)]:
+            seen, at = {name}, name
+            while (up := self.parent(at)) is not None and up not in seen:
+                seen.add(up)
+                at = up
+            self.top[name] = at
+
+    def parent(self, name: str) -> str | None:
+        """As parent_of: the row's parent project, else the config's under."""
+        row = self.rows.get(name)
+        if row is not None and row["parent"] in self.slugs:
+            return self.slugs[row["parent"]]
+        rule = self.cfg.projects.get(name)
+        if rule and rule.under and rule.under != name:
+            return rule.under
+        return None
+
+    def identity(self, name: str) -> str:
+        if name in self.rows:
+            return self.rows[name]["identity"]
+        rule = self.cfg.projects.get(name)
+        return (rule.identity if rule else "") or "private"
+
+    def owner(self, name: str) -> str:
+        return self.rows[name]["owner"] if name in self.rows else ""
+
+
 class Router:
     """Which tab each item belongs to, worked out once per look."""
 
@@ -103,12 +142,27 @@ class Router:
         cfg: Config,
         links: rem.Graph | None = None,
         parents: tree.Parents | None = None,
+        projects: Projects | None = None,
     ):
         self.store, self.cfg = store, cfg
-        self.links = links or rem.graph(store)
-        self.parents = parents or tree.Parents(store, cfg, self.links)
-        self.top = {n: top_of(store, cfg, n) for n in all_projects(store, cfg)}
-        self.retired = store.retired()
+        self.given, self.placed = links, parents
+        self.projects = projects or Projects(store, cfg)
+        self.top = self.projects.top
+        self.retired = self.projects.retired
+
+    @property
+    def links(self) -> rem.Graph:
+        """The links, read only when a walk needs them: stored places don't."""
+        if self.given is None:
+            self.given = rem.graph(self.store)
+        return self.given
+
+    @property
+    def parents(self) -> tree.Parents:
+        """Where every item sits, read on the first question about one."""
+        if self.placed is None:
+            self.placed = tree.parents_of(self.store, self.cfg, self.given)
+        return self.placed
 
     def local_above(self, item: int) -> sqlite3.Row | None:
         """The nearest local ticket above an item (5.4), if one is."""
@@ -122,6 +176,9 @@ class Router:
         """The project a remote item routes into, or None for the catch-all:
         a project's match, else the project of a local ticket it sits
         under (a change request's linked one, or one it was placed under)."""
+        stored = self.parents.placement.get(row["id"])
+        if stored is not None:
+            return stored[1]
         claimed = matched(self.cfg, row)
         if claimed is None:
             above = self.local_above(row["id"])
@@ -130,6 +187,9 @@ class Router:
         return None if claimed in self.retired else claimed
 
     def tab(self, row: sqlite3.Row) -> str:
+        stored = self.parents.placement.get(row["id"])
+        if stored is not None:
+            return stored[0]
         if row["source"] == "local":
             return self.top.get(row["project"], row["project"])
         found = self.project(row)
@@ -147,6 +207,23 @@ def tabs(store: Store, cfg: Config, buried: bool = False) -> list[Tab]:
 
 
 def find_tabs(store: Store, cfg: Config, buried: bool) -> list[Tab]:
+    """The tabs, their counts summed over the stored states and tabs."""
+    if not states.stored(store, cfg):
+        return work_out_tabs(store, cfg, buried)
+    projects = Projects(store, cfg)
+    counted = [n for n in projects.names if n not in projects.retired]
+    counts = store.items.tab_counts(buried, counted)
+    return listing(
+        cfg,
+        projects,
+        {tab: n for tab, (n, _) in counts.items()},
+        {tab: n for tab, (_, n) in counts.items()},
+        store.items.remote_identities(),
+    )
+
+
+def work_out_tabs(store: Store, cfg: Config, buried: bool) -> list[Tab]:
+    """The tabs, every count worked out from each item's state."""
     links = rem.graph(store)
     router = Router(store, cfg, links)
     balls = states.remote_states(store, cfg, None, links)
@@ -158,8 +235,9 @@ def find_tabs(store: Store, cfg: Config, buried: bool) -> list[Tab]:
             count[tab] = count.get(tab, 0) + 1
             review[tab] = review.get(tab, 0) + ball.review
 
+    grave = rem.buried(store)
     for row, ball, _, _ in balls:
-        if buried or rem.burial(store, row["id"]) is None:
+        if buried or row["id"] not in grave:
             tally(router.tab(row), ball)
     for name in store.projects():
         if name in router.retired:
@@ -168,29 +246,41 @@ def find_tabs(store: Store, cfg: Config, buried: bool) -> list[Tab]:
         for leaf in leaves:
             if leaf.leaf:
                 tally(router.top[name], leaf.state)
+    identities = {r["identity"] for r, _, _, _ in balls}
+    return listing(cfg, router.projects, count, review, identities)
+
+
+def listing(
+    cfg: Config,
+    projects: Projects,
+    count: dict[str, int],
+    review: dict[str, int],
+    identities: set[str],
+) -> list[Tab]:
+    """NOW, then per identity (the config's order) its top-level projects
+    and its catch-all, each with its count."""
     order = [*cfg.order()]
-    known = {identity_of(store, cfg, n) for n in all_projects(store, cfg)}
-    known |= {r["identity"] for r, _, _, _ in balls}
+    known = {projects.identity(n) for n in projects.top}
+    known |= identities
     order += sorted(known - set(order))
     total = sum(count.values())
     out = [Tab(NOW, "now", count=total, review=sum(review.values()))]
     for identity in order:
-        for name in sorted(n for n, top in router.top.items() if top == n):
-            if identity_of(store, cfg, name) != identity or name in router.retired:
+        for name in sorted(n for n, top in projects.top.items() if top == n):
+            if projects.identity(name) != identity or name in projects.retired:
                 continue
             nested = [
                 n
-                for n, top in router.top.items()
-                if top == name and n != name and n not in router.retired
+                for n, top in projects.top.items()
+                if top == name and n != name and n not in projects.retired
             ]
-            owner = store.owner(name) if name in store.projects() else ""
             out.append(
                 Tab(
                     name,
                     "project",
                     identity,
-                    owner,
-                    tuple(n for n in [name, *sorted(nested)] if n in store.projects()),
+                    projects.owner(name),
+                    tuple(n for n in [name, *sorted(nested)] if n in projects.rows),
                     count.get(name, 0),
                     review.get(name, 0),
                 )
@@ -226,6 +316,7 @@ def remote_groups(
     today: datetime.date | None = None,
     router: Router | None = None,
     local: frozenset[str] = frozenset(),
+    routed: list[str] | None = None,
 ) -> list[tree.Group]:
     """Every remote item keep(row) lets in, todo, live and done, as trees
     of any depth (tree.Parents): one ruled heading per Linear project in
@@ -233,31 +324,37 @@ def remote_groups(
     then No ticket. Each item sits under the nearest shown item above it;
     under a ticket come its change requests, then its child tickets, live
     ones first. Items under a local ticket named in local (project/slug)
-    go to the LOCAL group, each node's up naming that ticket."""
+    go to the LOCAL group, each node's up naming that ticket. routed,
+    when given, names every project keep lets in the items routed into."""
     router = router or Router(store, cfg)
     parents = router.parents
-    balls = [
-        b for b in states.remote_states(store, cfg, None, router.links) if keep(b[0])
-    ]
-    by_id = {r["id"]: (r, ball) for r, ball, _, _ in balls}
+    if states.stored(store, cfg):
+        found = store.items.shown(routed=routed)
+        balls = [(r, states.decode(tree.state_of(r))) for r in found if keep(r)]
+    else:
+        every = states.remote_states(store, cfg, None, router.links)
+        balls = [(r, ball) for r, ball, _, _ in every if keep(r)]
+    by_id = {r["id"]: (r, ball) for r, ball in balls}
     graves = rem.buried(store) | {i for i, (_, b) in by_id.items() if b.reviewed}
     hidden = hidden_by_burial(
         parents, graves, {i: ball.live for i, (_, ball) in by_id.items()}
     )
-    shown = {i for i in by_id if buried or i not in hidden}
+    # A list in the items' order: ties in the order below keep it.
+    shown = [i for i in by_id if buried or i not in hidden]
     dues: dict[str, str] = {}
-    for row, _, _, _ in balls:
+    for row, _ in balls:
         if row["kind"] == "ticket":
             name, due = heading(rem.remote_of(row), row["ext_key"])
             dues[name] = dues.get(name) or due
     # Each shown item's parent in this view: a shown item, a local ticket's
     # ref, or a heading.
+    showing = set(shown)
     above: dict[int, int | str] = {}
     for item in shown:
         row = by_id[item][0]
         chain = parents.ancestors(item)
         up: int | str | None = next(
-            (a for a in chain if isinstance(a, int) and a in shown), None
+            (a for a in chain if isinstance(a, int) and a in showing), None
         )
         if up is None:
             found = router.local_above(item)
@@ -310,7 +407,7 @@ def remote_groups(
         group.nodes += nodes(up, 0, str(up) if name == LOCAL else "", seen)
     # Items in a cycle of placements reach no heading: they show under
     # their own, at the top.
-    for item in sorted(shown - seen):
+    for item in sorted(showing - seen):
         if item in seen:
             continue
         name = own_heading(by_id[item][0], [])
@@ -388,18 +485,24 @@ def project_matches(
     store: Store, cfg: Config, names: tuple[str, ...], buried: bool = False
 ) -> list[tree.Group]:
     """The remote items routed into a project tab's projects."""
-    router = Router(store, cfg)
-    wanted = set(names) | {n for n, top in router.top.items() if top in names}
+    projects = Projects(store, cfg)
+    wanted = set(names) | {n for n, top in projects.top.items() if top in names}
+    routed = sorted(wanted)
+    parents = tree.parents_of(store, cfg, routed=routed)
+    router = Router(store, cfg, parents=parents, projects=projects)
     local = frozenset(
-        f"{name}/{row['id']}"
-        for name in wanted & set(store.projects())
-        for row in store.load(name).rows
+        f"{name}/{row['slug']}"
+        for name in wanted & set(router.projects.names)
+        for row in store.items.plan_leaves(name)
+        if row["kind"] == "ticket"
     )
 
     def keep(row: sqlite3.Row) -> bool:
         return router.project(row) in wanted
 
-    return remote_groups(store, cfg, keep, buried, router=router, local=local)
+    return remote_groups(
+        store, cfg, keep, buried, router=router, local=local, routed=routed
+    )
 
 
 def catch_groups(

@@ -50,11 +50,21 @@ def age(since: str) -> str:
 
 
 def now_lines(
-    store: Store, cfg: config.Config, identity: str | None, buried: bool = False
+    store: Store,
+    cfg: config.Config,
+    identity: str | None,
+    buried: bool = False,
+    focus: str | set[str] | None = None,
 ) -> list[NowLine]:
     """NOW's lines in tree order: each group's tickets, each ticket's
-    change requests after it."""
-    return lines_of(cfg, tree.groups(store, cfg, identity, buried), verbs(store, cfg))
+    change requests after it; in focus mode only those of items in the
+    focused tabs."""
+    names = focus_set(focus)
+    if not names:
+        found = tree.groups(store, cfg, identity, buried)
+        return lines_of(cfg, found, verbs(store, cfg))
+    found = tree.groups(store, cfg, identity, buried, frozenset(names))
+    return lines_of(cfg, found, verbs(store, cfg), in_tabs(store, cfg, names))
 
 
 def verbs(store: Store, cfg: config.Config) -> Callable[[tree.Node], str]:
@@ -66,11 +76,13 @@ def lines_of(
     cfg: config.Config,
     groups: list[tree.Group],
     verb: Callable[[tree.Node], str] | None = None,
+    keep: Callable[[tree.Node], bool] | None = None,
 ) -> list[NowLine]:
     """Groups as lines; a ticket with nothing live in or under it is
     settled. Groups with nothing live at all go last and are never overdue.
     Finished rows all show: the user buries them by hand. verb(node), when
-    given, is the action each row shows."""
+    given, is the action each row shows; keep(node), when given, which
+    rows show at all."""
     lines = []
     active = [g for g in groups if any(n.state.live for n in g.nodes)]
     finished = [g for g in groups if g not in active]
@@ -86,6 +98,8 @@ def lines_of(
                         break
                     block.append(after)
                 settled = done or not any(n.state.live for n in block)
+            if keep is not None and not keep(node):
+                continue
             who = cfg.identity(node.identity)
             why = node.state.why
             text = (
@@ -264,17 +278,18 @@ def project_snapshot(
     or under a buried one, only on asking (5.4)."""
     from .tui.model import snapshot
 
+    leaves = states.project_states(store, name)[1]
     found = snapshot(
         store.load(name),
         store.noted(name),
         store.statuses(name),
         store.decisions(name),
         store.identity(name),
-        {t.slug: t.state for t in states.project_states(store, name)[1]},
+        {t.slug: t.state for t in leaves},
         cfg.identity(store.identity(name)),
     )
     graves = rem.buried(store)
-    ids = {r["slug"]: r["id"] for r in store.ticket_rows(name) if r["id"] in graves}
+    ids = {t.slug: t.item for t in leaves if t.item in graves}
     if not ids:
         return found
     lookup = {t.id: t for t in found.tickets}
@@ -478,34 +493,30 @@ def focused_tabs(found: list[tabs.Tab], focus: str | set[str] | None) -> list[ta
     return [now, *kept]
 
 
-def focused_lines(
-    store: Store,
-    cfg: config.Config,
-    lines: list[NowLine],
-    focus: str | set[str] | None,
-) -> list[NowLine]:
-    """NOW's lines in focus mode: only those of items in the focused tabs."""
-    names = focus_set(focus)
-    if not names:
-        return lines
+def in_tabs(
+    store: Store, cfg: config.Config, names: set[str]
+) -> Callable[[tree.Node], bool]:
+    """Focus mode's test of a row: its item is in one of the named tabs."""
     router = tabs.Router(store, cfg)
-    # A remote line names its row exactly: its connector and key. One read
-    # of them all, not a lookup per line (focus mode's NOW is every line).
-    remote = {(r["source"], r["ext_key"]): r for r in rem.rows(store)}
-    kept = []
-    for line in lines:
-        if not line.ticket and not line.project:
-            continue
-        if not line.remote:
-            home = router.top.get(line.project, line.project)
-        else:
-            row = remote.get((line.project.removeprefix("@"), line.ticket))
-            if row is None:
-                row = rem.find(store, line.ticket)
+    # A remote row names its item exactly: its connector and key. One read
+    # of them all, not a lookup per row.
+    if states.stored(store, cfg):
+        homes = store.items.remote_tabs()
+    else:
+        homes = {(r["source"], r["ext_key"]): router.tab(r) for r in rem.rows(store)}
+
+    def keep(node: tree.Node) -> bool:
+        if not node.ticket and not node.project:
+            return False
+        if not node.project.startswith("@"):
+            return router.top.get(node.project, node.project) in names
+        home = homes.get((node.project.removeprefix("@"), node.ticket))
+        if home is None:
+            row = rem.find(store, node.ticket)
             home = router.tab(row) if row is not None else ""
-        if home in names:
-            kept.append(line)
-    return kept
+        return home in names
+
+    return keep
 
 
 def bury_row(store: Store, name: str, ticket: str, down: bool) -> str:
@@ -551,9 +562,7 @@ def live_view(
 
     def now(identity: str | None) -> list[NowLine]:
         filtered[0] = identity
-        return focused_lines(
-            store, cfg, now_lines(store, cfg, identity, remote.buried), focus
-        )
+        return now_lines(store, cfg, identity, remote.buried, focus)
 
     def change(action: Callable[[], object]) -> None:
         with store.atomic():

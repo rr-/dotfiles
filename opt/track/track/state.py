@@ -1,4 +1,5 @@
-"""Whose move it is: one item's state, worked out on read, never stored.
+"""Whose move it is: one item's state, worked out here and stored by the
+write that changes it (derive.py).
 
 Every item resolves to one of seven words (model.Word) with a reason from
 a closed list and a line for people. Local tickets start from their claim
@@ -22,6 +23,7 @@ uses: NOW, the project view, the tallies, text, show and the MCP tools.
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
@@ -33,7 +35,7 @@ from . import remote as rem
 from .config import Config, Identity
 from .decisions import Decision
 from .model import Word
-from .store import Store
+from .store import DEFAULT_HEADER, STATE_COLUMNS, Store
 
 GLYPH = {
     Word.TODO: "⚪",
@@ -398,12 +400,117 @@ def with_config[T](store: Store, cfg: Config, key: Any, compute: Callable[[], T]
 def find_remote_states(
     store: Store, cfg: Config, identity: str | None, links: rem.Graph
 ) -> list[tuple[sqlite3.Row, State, bool, str]]:
+    """As stored at each item's last write (derive.py); worked out here
+    only when the store holds none for this config."""
     found = rem.rows(store, identity)
+    stored = store.items.states() if derived_for(store, cfg) else {}
+    if not all(r["id"] in stored for r in found):
+        worked = work_out_remote(store, cfg, None, links)
+        return [(r, *worked[r["id"]]) for r in ordered_remote(found)]
+    out = []
+    for row in ordered_remote(found):
+        state, shown, where = decode_remote(stored[row["id"]])
+        out.append((row, state, shown, where))
+    return out
+
+
+def ordered_remote(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """Tickets first, then change requests; each by id."""
+    return [r for r in rows if r["kind"] == "ticket"] + [
+        r for r in rows if r["kind"] == "mr"
+    ]
+
+
+DERIVED_CONFIG = "derived_config"  # meta: the rules the stored states follow
+# meta: the newest event when the stored values were last brought up to
+# date. A newer one means a writer did not follow (old code still running
+# during an upgrade): the stored values are not trusted until a write
+# works everything out again.
+DERIVED_UPTO = "derived_upto"
+
+
+# What derive.py stores, by version: a change to it works everything out
+# again, as a change to the config's rules does.
+DERIVED = 2
+
+
+def fingerprint(cfg: Config) -> str:
+    """What stored states and placements depend on besides the data: what
+    derive.py stores, each identity's rules, and which project claims and
+    nests what."""
+    rules = sorted((name, i.rules) for name, i in cfg.identities.items())
+    projects = sorted(
+        (rule.name, rule.identity, repr(rule.match), rule.under)
+        for rule in cfg.projects.values()
+    )
+    return json.dumps([DERIVED, rules, cfg.identity("").rules, projects])
+
+
+def derived_for(store: Store, cfg: Config, upto: int | None = None) -> bool:
+    """The stored states were worked out under cfg's rules, and every
+    write up to event upto (the newest when None) followed."""
+    if store.sync.meta(DERIVED_CONFIG) != fingerprint(cfg):
+        return False
+    newest = store.events.last_id() if upto is None else upto
+    return store.sync.meta(DERIVED_UPTO) == str(newest)
+
+
+def stored(store: Store, cfg: Config) -> bool:
+    """The store holds every live item's state, place and burial, worked
+    out under cfg's rules: a look reads them instead of working them out."""
+    if store.pending():
+        return False
+    return store.memo(
+        ("stored", fingerprint(cfg)),
+        lambda: derived_for(store, cfg) and store.items.whole(),
+    )
+
+
+def encode(state: State, shown: bool | None = None, where: str = "") -> tuple:
+    """A state as the store keeps it (store.STATE_COLUMNS); shown and
+    where only for remote items."""
+    return (
+        str(state.word),
+        state.reason,
+        state.why,
+        state.since,
+        int(state.own),
+        None if shown is None else int(shown),
+        None if shown is None else where,
+    )
+
+
+def decode(found: tuple) -> State:
+    word, reason, why, since, own = found[:5]
+    return State(word, reason, why, since, bool(own))
+
+
+def decode_remote(found: tuple) -> tuple[State, bool, str]:
+    return decode(found), bool(found[5]), str(found[6] or "")
+
+
+def work_out_remote(
+    store: Store, cfg: Config, ids: set[int] | None, links: rem.Graph
+) -> dict[int, tuple[State, bool, str]]:
+    """(state, shown in NOW, where) of the remote items ids name, every
+    one's when None. An item's state follows from its own row, events and
+    messages and its linked items' rows: those are read alongside."""
+    if ids is None:
+        found = rem.rows(store)
+        targets = {r["id"] for r in found}
+    else:
+        near = ids | {o for i in ids for o in links.of(i)}
+        found = [
+            r
+            for r in store.items.by_ids(near)
+            if rem.is_remote(r) and r["deleted"] is None
+        ]
+        targets = ids
     events = rem.history(store, [r["id"] for r in found])
-    waits = messages.waiting(store)
+    waits = messages.find_waiting(store)
     by_id = {r["id"]: r for r in found}
     states: dict[int, State] = {}
-    out = []
+    out: dict[int, tuple[State, bool, str]] = {}
 
     def adjust(row: sqlite3.Row, state: State) -> State:
         plugin = rules.for_identity(cfg, row["identity"])
@@ -419,7 +526,7 @@ def find_remote_states(
         state = replace(state, since=state.since or remote_since(row, mine))
         states[row["id"]] = messaged(adjust(row, state), waits.get(row["id"]))
     for row in found:
-        if row["kind"] != "ticket":
+        if row["kind"] != "ticket" or row["id"] not in targets:
             continue
         mine = events.get(row["id"], [])
         children = [
@@ -434,9 +541,10 @@ def find_remote_states(
         )
         state = messaged(adjust(row, state), waits.get(row["id"]))
         states[row["id"]] = state
-        out.append((row, state, state.own, rem.label(row)))
+        if row["id"] in targets:
+            out[row["id"]] = (state, state.own, rem.label(row))
     for row in found:
-        if row["kind"] != "mr":
+        if row["kind"] != "mr" or row["id"] not in targets:
             continue
         tickets = [
             by_id[o]["ext_key"]
@@ -444,7 +552,7 @@ def find_remote_states(
             if o in by_id and by_id[o]["kind"] == "ticket"
         ]
         where = " ".join([*tickets[:1], rem.label(row)])
-        out.append((row, states[row["id"]], True, where))
+        out[row["id"]] = (states[row["id"]], True, where)
     return out
 
 
@@ -496,10 +604,67 @@ def project_states(
     waits: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[State, list[Leaf]]:
     """A local project's own state (a question on it, else its tickets'
-    roll-up), and every ticket's, in plan order."""
+    roll-up), and every ticket's, in plan order: as stored at the last
+    write (derive.py), worked out here only when some are missing or this
+    transaction wrote since."""
+    found = None if store.pending() else stored_plans(store.items.plan_leaves(name))
+    if found is None or name not in found:
+        return work_out_project(store, name, links, waits)
+    return found[name]
+
+
+def stored_plans(
+    rows: list[sqlite3.Row],
+) -> dict[str, tuple[State, list[Leaf]]] | None:
+    """Each project's own state and its tickets', from the store's plan
+    rows (store.items.plan_leaves); None when some are not stored."""
+    own: dict[str, State] = {}
+    titled: dict[str, bool] = {}
+    leaves: dict[str, list[Leaf]] = {}
+    for row in rows:
+        if row["st_word"] is None:
+            return None
+        name = row["project"]
+        state = decode(tuple(row[c] for c in STATE_COLUMNS))
+        if row["kind"] == "project":
+            own[name] = state
+            # A plan without the item column names no ticket's title.
+            titled[name] = "item" in (json.loads(row["header"]) or DEFAULT_HEADER)
+            continue
+        leaves.setdefault(name, []).append(
+            Leaf(
+                row["slug"],
+                row["title"],
+                Word.parse(row["state"]),
+                state,
+                row["id"],
+                bool(row["leaf"]),
+            )
+        )
+    return {
+        name: (
+            state,
+            [
+                leaf if titled[name] else replace(leaf, title="")
+                for leaf in leaves.get(name, [])
+            ],
+        )
+        for name, state in own.items()
+    }
+
+
+def work_out_project(
+    store: Store,
+    name: str,
+    links: rem.Graph | None = None,
+    waits: dict[int, dict[str, Any]] | None = None,
+    unread: dict[int, tuple[int, str]] | None = None,
+) -> tuple[State, list[Leaf]]:
+    """project_states, worked out from the plan, its events, threads and
+    linked change requests."""
     links = links or rem.graph(store)
     waits = messages.waiting(store) if waits is None else waits
-    unread = messages.unread(store)
+    unread = messages.unread(store) if unread is None else unread
     plan = store.load(name)
     children = plan.children()
     times = moved_at(store, name)

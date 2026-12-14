@@ -247,12 +247,18 @@ def listing(store: Store, cwd: str) -> list[str]:
     checkout, for a worktree), at the deepest repository that matches."""
     from .inbox import repo_here
 
+    return listing_at(store, cwd, repo_here(cwd))
+
+
+def listing_at(store: Store, cwd: str, main: str | None) -> list[str]:
+    """listing, the main checkout (inbox.repo_here) already known."""
     places = [Path(cwd).resolve()]
-    if main := repo_here(cwd):
+    if main:
         places.append(Path(main))
     best: tuple[int, list[str]] = (0, [])
-    for name in store.projects():
-        for line in store.repos(name):
+    for row in store.items.projects():
+        name = row["slug"]
+        for line in json.loads(row["repos"]):
             repo = Path(os.path.expanduser(line)).resolve()
             if any(p == repo or repo in p.parents for p in places):
                 depth = len(repo.parts)
@@ -451,7 +457,9 @@ def scope_of(store: Store, row: sqlite3.Row) -> Scope:
         ):
             return Scope(frozenset({item["project"]}), why="branch", agent=agent)
     cwd = str(row["cwd"] or "")
-    names = listing(store, cwd) if cwd else []
+    # One look at git for the repository, which both rules below ask.
+    repo = repo_here(cwd) if cwd else None
+    names = listing_at(store, cwd, repo) if cwd else []
     if gone := [name for name in names if name in retired]:
         names = [name for name in names if name not in retired]
         if not names:
@@ -464,7 +472,6 @@ def scope_of(store: Store, row: sqlite3.Row) -> Scope:
     if names:
         why = "several projects list the repository" if free else "owned by others"
         return Scope(why=why, agent=agent)
-    repo = repo_here(cwd) if cwd else None
     if repo is None:
         return Scope(why="not in a repository", agent=agent)
     return Scope(

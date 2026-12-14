@@ -344,6 +344,8 @@ class Graph:
 
     pairs: dict[int, set[int]]
     manual: set[frozenset[int]] = field(default_factory=set)  # made by hand
+    # Which item each ref a link may name (refs()) is.
+    index: dict[str, int] = field(default_factory=dict)
 
     def of(self, item: int) -> set[int]:
         return self.pairs.get(item, set())
@@ -381,7 +383,14 @@ def find_graph(store: Store) -> Graph:
             continue
         pairs.setdefault(a, set()).add(b)
         pairs.setdefault(b, set()).add(a)
-    return Graph(pairs, manual)
+    return Graph(pairs, manual, index)
+
+
+def linked(store: Store, item: int) -> list[int]:
+    """The items linked to one, by id: as stored at the last write that
+    could change them (derive.py), unless this transaction wrote since."""
+    found = None if store.pending() else store.items.linked(item)
+    return found if found is not None else sorted(graph(store).of(item))
 
 
 def link(store: Store, a: str, b: str) -> str:
@@ -434,6 +443,11 @@ def buried(store: Store) -> set[int]:
 
 
 def find_buried(store: Store) -> set[int]:
+    """As stored at each item's last write (derive.py), unless this
+    transaction wrote since; else worked out from the events."""
+    found = None if store.pending() else store.items.buried()
+    if found is not None:
+        return found
     return {r["item"] for r in store.events.last_burials() if r["kind"] == "bury"}
 
 

@@ -66,12 +66,15 @@ def of(
     row = store.item(item)
     if row is None:
         return []
-    graph = graph or rem.graph(store)
     out: list[Link] = []
     if rem.is_remote(row) and (url := rem.remote_of(row).get("url")):
         out.append(Link(url, name_of(row), OWN, live_of(row), item))
     family = [item] + [r["id"] for r in store.items.child_tickets(item)]
-    near = [store.item(o) for i in family for o in sorted(graph.of(i))]
+    near = [
+        store.item(o)
+        for i in family
+        for o in (sorted(graph.of(i)) if graph else rem.linked(store, i))
+    ]
     near = [r for r in near if r is not None and r["deleted"] is None]
     children = [r for r in near if r["kind"] == "mr" and r["id"] != item]
     live = [r for r in children if live_of(r)]

@@ -93,9 +93,8 @@ def item_repos(
     """A remote item's forge repositories: its own, and its linked MRs'."""
     if not rem.is_remote(row):
         return []
-    links = links or rem.graph(store)
     found = {forge_repo(str(rem.remote_of(row).get("url") or ""))}
-    for other in links.of(row["id"]):
+    for other in links.of(row["id"]) if links else rem.linked(store, row["id"]):
         linked = store.item(other)
         if linked is not None and rem.is_remote(linked) and linked["kind"] == "mr":
             found.add(forge_repo(str(rem.remote_of(linked).get("url") or "")))
@@ -108,9 +107,8 @@ def item_projects(
     """The local projects an item belongs to: its own, or its linked tickets'."""
     if not rem.is_remote(row):
         return [row["project"]]
-    links = links or rem.graph(store)
     found = set()
-    for other in links.of(row["id"]):
+    for other in links.of(row["id"]) if links else rem.linked(store, row["id"]):
         linked = store.item(other)
         if linked is not None and not rem.is_remote(linked):
             found.add(linked["project"])
