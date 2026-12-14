@@ -103,10 +103,11 @@ pub const REGISTRY: &[Binding] = &[
     binding!(_2, ALT, View(1)),
     binding!(_3, ALT, View(2)),
     binding!(Z, SHIFT, View(0)),
-    binding!(Equals, 0, Zoom(0.03)),
-    binding!(Equals, CTRL, Zoom(0.03)),
-    binding!(Minus, 0, Zoom(-0.03)),
-    binding!(Minus, CTRL, Zoom(-0.03)),
+    // a quarter of a doubling per press: four presses double the size
+    binding!(Equals, 0, Zoom(0.25)),
+    binding!(Equals, CTRL, Zoom(0.25)),
+    binding!(Minus, 0, Zoom(-0.25)),
+    binding!(Minus, CTRL, Zoom(-0.25)),
     binding!(Equals, ALT, Interval(0.025)),
     binding!(Minus, ALT, Interval(-0.025)),
     binding!(B, 0, Status),
@@ -357,16 +358,16 @@ mod tests {
         input.key(Keycode::_0, Mod::NOMOD, false, now);
         assert_eq!(
             input.key(Keycode::Equals, Mod::NOMOD, false, now),
-            Some(Zoom(0.03 * 20.0))
+            Some(Zoom(0.25 * 20.0))
         );
         input.key(Keycode::_4, Mod::NOMOD, false, now);
         assert_eq!(
             input.key(Keycode::Minus, Mod::NOMOD, false, now),
-            Some(Zoom(-0.03 * 4.0))
+            Some(Zoom(-0.25 * 4.0))
         );
         assert_eq!(
             input.key(Keycode::Equals, Mod::NOMOD, false, now),
-            Some(Zoom(0.03))
+            Some(Zoom(0.25))
         );
     }
 
