@@ -258,3 +258,6 @@ for x in ~/.config/zsh/*.*sh; do
 done
 
 alias assume=". assume"
+
+# Provet Cloud test automation shared dir (envs, venv, code index)
+export PROVET_SHARED_ROOT="$HOME/work/nordhealth/provet-shared"
