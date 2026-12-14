@@ -30,6 +30,7 @@ fw:
       cwd: ~/work/priv/trcustoms/
 
   - name: wpp
+    remote: wpp-mac
     windows:
     - window_name: main
       cwd: ~/

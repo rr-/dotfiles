@@ -3,7 +3,7 @@ import socket
 import sys
 from pathlib import Path
 from subprocess import run
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 try:
     import yaml
@@ -35,6 +35,8 @@ class WindowSpec(TypedDict):
 class SessionSpec(TypedDict):
     name: str
     windows: list[WindowSpec]
+    # SSH host the session's new panes and windows open on (tmux.conf binds)
+    remote: NotRequired[str]
 
 
 Spec = list[SessionSpec]
@@ -117,6 +119,8 @@ def number_sessions(specs: Spec) -> None:
     for num, (spec, key) in enumerate(zip(specs, SESSION_KEYS), 1):
         target = "=" + spec["name"] + ":"
         run(["tmux", "set", "-t", target, "@session-num", str(num)])
+        if "remote" in spec:
+            run(["tmux", "set", "-t", target, "@remote", spec["remote"]])
         run(["tmux", "bind", "-n", key, "switch-client", "-t", target])
 
     names = [spec["name"] for spec in specs]
