@@ -157,10 +157,11 @@ nnoremap gn :tabnew<cr>
 " Open console in current directory
 nnoremap -t :!wezterm start &<cr>
 
-" Sort by name, by size (largest first) or by mtime (newest first)
+" Sort by name, by size (largest first) or by date, the mtime (newest
+" first); -m makes a directory, further down
 nnoremap -n :set sort=+name<cr>
 nnoremap -s :set sort=-size<cr>
-nnoremap -m :set sort=-mtime<cr>
+nnoremap -d :set sort=-mtime<cr>
 
 " Toggle wrap setting on ,w key
 nnoremap -w :set wrap!<cr>
