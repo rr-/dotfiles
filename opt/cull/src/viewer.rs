@@ -135,7 +135,7 @@ pub fn run() -> Result<(), String> {
         match argument.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "cull [--recurse] [--select FILE] [--playlist FILE|-] [PATH ...]\nNavigation: j/k, 10j/10k, gg first, G last, 100G jump to image 100\nView: v toggle original, p toggle pixel peek, f fullscreen, Alt+1/2/3 fit/fill/original, Z reset, +/-; HJKL pan, Alt+h/l rotate\nOverlays: c zoom overview; i image details; b filmstrip, filename and counter\nCull: S or ], x trash, X undo; zs slideshow\nClipboard: yp or Ctrl+c full path; yy image bitmap\nEscape cancels a pending numeric count or key sequence; ? lists every key."
+                    "cull [--recurse] [--select FILE] [--playlist FILE|-] [PATH ...]\nNavigation: j/k, 10j/10k, gg first, G last, 100G jump to image 100\nView: v toggle original, p toggle pixel peek, f fullscreen, Alt+1/2/3 fit/fill/original, Z reset, +/-; HJKL pan, Alt+h/l rotate\nOverlays: c zoom overview; i image details; b filmstrip, filename and counter; B background\nCull: S or ], x trash, X undo; zs slideshow\nClipboard: yp or Ctrl+c full path; yy image bitmap\nEscape cancels a pending numeric count or key sequence; ? lists every key."
                 );
                 return Ok(());
             }
@@ -222,6 +222,7 @@ pub fn run() -> Result<(), String> {
     let mut pixel = false;
     // still at the 1:1 close-up p entered, so p can go back
     let mut peeking = false;
+    let mut background = Background::Dark;
     let mut aspect = 1.0_f32;
     let (mut zoom, mut pan_x, mut pan_y, mut rotation) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f64);
     let mut fullscreen = true;
@@ -401,6 +402,7 @@ pub fn run() -> Result<(), String> {
                         pan_y = 0.0;
                         rotation = 0.0;
                     }
+                    Action::Background => background = background.next(),
                     Action::Interval(delta) => interval = (interval + delta).max(0.1),
                     Action::Zoom(delta) => zoom += delta,
                     Action::Status => status = !status,
@@ -563,6 +565,7 @@ pub fn run() -> Result<(), String> {
                             if pixel { ", pixels" } else { "" }
                         ))
                     }
+                    Action::Background => Some(format!("Background: {}", background.name())),
                     Action::Rotate(_) => Some(format!("Rotation: {rotation:.0}°")),
                     Action::Pan(..) => Some(format!(
                         "Pan: {:+.0}%, {:+.0}%",
@@ -651,8 +654,7 @@ pub fn run() -> Result<(), String> {
         let viewport_height = (window_height as f32 - strip_height).max(1.0);
         let border_width = dpi.round().max(1.0);
         let mut overview_bounds = None;
-        canvas.set_draw_color(Color::RGB(16, 16, 16));
-        canvas.clear();
+        draw_background(&mut canvas, background, window_width, window_height, dpi)?;
         if animation_path != paths[index] {
             animation = None;
             animation_path = paths[index].clone();
@@ -910,6 +912,63 @@ pub fn run() -> Result<(), String> {
 }
 
 /// List the bindings in two columns in a box in the middle of the window.
+#[derive(Clone, Copy)]
+enum Background {
+    Dark,
+    Checker,
+    White,
+}
+
+impl Background {
+    fn next(self) -> Self {
+        match self {
+            Self::Dark => Self::Checker,
+            Self::Checker => Self::White,
+            Self::White => Self::Dark,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Checker => "checkerboard",
+            Self::White => "white",
+        }
+    }
+}
+
+fn draw_background(
+    canvas: &mut sdl3::render::WindowCanvas,
+    background: Background,
+    width: u32,
+    height: u32,
+    dpi: f32,
+) -> Result<(), String> {
+    canvas.set_draw_color(match background {
+        Background::Dark => Color::RGB(16, 16, 16),
+        Background::Checker => Color::RGB(204, 204, 204),
+        Background::White => Color::WHITE,
+    });
+    canvas.clear();
+    if let Background::Checker = background {
+        let size = (8.0 * dpi).round().max(1.0);
+        let columns = (width as f32 / size).ceil() as u32;
+        let rows = (height as f32 / size).ceil() as u32;
+        let squares: Vec<FRect> = (0..rows)
+            .flat_map(|row| {
+                (row % 2..columns).step_by(2).map(move |column| {
+                    FRect::new(column as f32 * size, row as f32 * size, size, size)
+                })
+            })
+            .collect();
+        canvas.set_draw_color(Color::RGB(153, 153, 153));
+        canvas
+            .fill_rects(&squares)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 fn draw_help(
     canvas: &mut sdl3::render::Canvas<sdl3::video::Window>,
     text: &mut crate::text::Text,
