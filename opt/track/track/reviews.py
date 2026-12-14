@@ -95,11 +95,22 @@ class Context:
         return cls(repo, data.get("worktree") or repo, data.get("branch") or "")
 
 
-def item_for(store: Store, worktree: str, branch: str) -> int | None:
+def projects_of(store: Store, ctx: Context) -> list[str]:
+    """The projects of a review's worktree, else of its repository: a
+    worktree outside the repository, such as drip-chain's under
+    ~/.cache, still belongs to the projects that list the repository."""
+    return store.projects_here(ctx.worktree) or store.projects_here(ctx.repo)
+
+
+def item_for(store: Store, worktree: str, branch: str, repo: str = "") -> int | None:
     """The item a branch of the repository at worktree belongs to, in
-    any project that lists the repository."""
+    any project that lists the repository (repo, when the worktree lies
+    outside it)."""
     name = branch or current_branch(worktree)
-    for project in store.projects_here(worktree):
+    projects = store.projects_here(worktree) or (
+        store.projects_here(repo) if repo else []
+    )
+    for project in projects:
         ticket = ticket_for_branch(store, project, name)
         if ticket:
             return store.item_id(project, ticket)
@@ -388,9 +399,9 @@ def opened(store: Store, ctx: Context, info: dict) -> None:
     """git review <range> started: review_opened on the ticket handed off
     for review with that range, else on the branch's item."""
     rng = str(info.get("range") or "")
-    item = by_range(store, store.projects_here(ctx.worktree), rng)
+    item = by_range(store, projects_of(store, ctx), rng)
     if item is None and ctx.branch:
-        item = item_for(store, ctx.worktree, ctx.branch)
+        item = item_for(store, ctx.worktree, ctx.branch, ctx.repo)
     payload = {
         "repo": ctx.repo,
         "worktree": ctx.worktree,

@@ -819,6 +819,36 @@ def test_a_branch_names_a_ticket_of_another_project_on_the_repo(
     assert store.events.of(store.item_id("two", "t"), ("review_opened",))
 
 
+def test_a_review_from_a_worktree_outside_the_repo_finds_its_ticket(
+    store, tmp_path
+) -> None:
+    # stg-changelog-audio: git review ran in drip-chain's worktree under
+    # ~/.cache, which no project lists, so the approval reached no ticket.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    seed(store, "two", SHARED, repos=[str(repo)])
+    elsewhere = tmp_path / "cache" / "drip"
+    elsewhere.mkdir(parents=True)
+    ctx = json.dumps(
+        {"git_dir": str(repo / ".git"), "worktree": str(elsewhere), "branch": "pr/t"}
+    )
+    changes.handoff(
+        store, store.load("two"), "t", "done", next="review", range="main..pr/t"
+    )
+    for op, body in (
+        ("open", {"pid": 4242, "range": "main..pr/t"}),
+        ("close", {"pid": 4242, "range": "main..pr/t", **COVERED}),
+    ):
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(body))),
+            redirect_stdout(io.StringIO()),
+        ):
+            reviews.store_main([op, ctx], store)
+    row = store.load("two").row("t")
+    assert (row["status"], row.get("reason")) == ("agent", "land")
+
+
 def test_a_review_closes_once(store, tmp_path) -> None:
     # The quit and a reap closed one review twice, 0.1 s apart.
     call = shared_repo(store, tmp_path)
