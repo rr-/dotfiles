@@ -73,7 +73,7 @@ class Parents:
     ) -> None:
         self.cfg = cfg
         self.links = links or rem.graph(store)
-        every = store.db.execute("SELECT * FROM items").fetchall()
+        every = store.items.every()
         self.rows = {r["id"]: r for r in every if r["deleted"] is None}
         self.up_column = {r["id"]: r["parent"] for r in every}
         self.keys = {
@@ -85,9 +85,7 @@ class Parents:
             r["project"]: r["id"] for r in self.rows.values() if r["kind"] == "project"
         }
         self.placed: dict[int, int | None] = {}
-        for event in store.db.execute(
-            "SELECT item, payload FROM events WHERE kind = 'place' ORDER BY id"
-        ):
+        for event in store.events.placed():
             self.placed[event["item"]] = json.loads(event["payload"]).get("under")
         self.found: dict[int, Up] = {}
 
@@ -276,7 +274,19 @@ def groups(
     store: Store, cfg: Config, identity: str | None = None, buried: bool = False
 ) -> list[Group]:
     """NOW's groups, most pressing first; buried items, and change requests
-    the user approved as a reviewer, only on asking."""
+    the user approved as a reviewer, only on asking. Kept while the
+    database stays as it was: callers must not change them."""
+    return states.with_config(
+        store,
+        cfg,
+        ("groups", identity, buried),
+        lambda: find_groups(store, cfg, identity, buried),
+    )
+
+
+def find_groups(
+    store: Store, cfg: Config, identity: str | None, buried: bool
+) -> list[Group]:
     links = rem.graph(store)
     parents = Parents(store, cfg, links)
     waits = messages.waiting(store)

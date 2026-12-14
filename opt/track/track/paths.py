@@ -15,7 +15,7 @@ def home() -> Path:
     return Path(os.environ.get("TRACK_HOME", Path.home() / ".config/track"))
 
 
-def db() -> Path:
+def database() -> Path:
     return Path(os.environ.get("TRACK_DB", home() / "inbox.sqlite"))
 
 

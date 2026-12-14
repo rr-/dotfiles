@@ -84,10 +84,10 @@ def route(store: Store, row: sqlite3.Row) -> routing.Route:
     if owners is None or found.candidates:
         return found
     try:
-        rotation = routing.get_rotation(store.db)
+        rotation = routing.get_rotation(store.reviewers)
     except ValueError as error:
         return routing.Route(error=str(error))
-    buddy = routing.get_buddy(store.db, rotation.source_url)
+    buddy = routing.get_buddy(store.reviewers, rotation.source_url)
     found = routing.select_route(
         owners,
         author,
@@ -95,12 +95,12 @@ def route(store: Store, row: sqlite3.Row) -> routing.Route:
         assigned,
         rotation,
         buddy=buddy,
-        unavailable=routing.get_unavailable(store.db),
+        unavailable=routing.get_unavailable(store.reviewers),
         backend_only=routing.is_backend_only(remote.get("paths") or []),
     )
     if not buddy and found.candidates:
         with store.atomic():
-            routing.set_buddy(store.db, rotation.source_url, found.candidates[0])
+            routing.set_buddy(store.reviewers, rotation.source_url, found.candidates[0])
     return found
 
 
@@ -327,20 +327,12 @@ def work_actions(
 def task_ledger(store: Store, identity: str | None = "nordhealth") -> dict[str, dict]:
     """id → {kind, detail (with keys and summary), status, created_at,
     updated_at}, rebuilt from task events; resolved stays resolved."""
-    query = (
-        "SELECT e.at, e.kind, e.payload, i.ext_key FROM events e JOIN items i ON"
-        " i.id = e.item WHERE e.kind IN ('task_flagged', 'task_resolved')"
-    )
-    args: tuple[str, ...] = ()
-    if identity:
-        query += " AND i.identity = ?"
-        args = (identity,)
     flagged: dict[str, list[dict]] = {}
     resolved: dict[str, dict] = {}
     keys: dict[str, set[str]] = {}
     import json
 
-    for e in store.db.execute(query + " ORDER BY e.at, e.id", args):
+    for e in store.events.tasks(identity):
         payload = {**json.loads(e["payload"]), "at": e["at"], "key": e["ext_key"]}
         task = payload.get("task_id")
         if not task:

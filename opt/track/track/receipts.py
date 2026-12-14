@@ -135,4 +135,4 @@ def settle(session: str) -> None:
 def forget(store, session: str) -> None:  # type: ignore[no-untyped-def]
     """The session looks at every event again: lines put back to unread
     would otherwise wait behind news()'s gate for the next event."""
-    store.db.execute("UPDATE sessions SET last_event = 0 WHERE id = ?", (session,))
+    store.sessions.looked(session, 0)

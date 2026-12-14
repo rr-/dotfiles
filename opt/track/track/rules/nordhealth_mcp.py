@@ -238,7 +238,7 @@ def register(server: FastMCP, store: Store) -> None:
         attachment, whose subject holds the order, check it comes from
         heikki.peltola@nordhealth.com, then call track_rotation_cache."""
         now = datetime.now(UTC)
-        rotation = routing.cached_rotation(store.db)
+        rotation = routing.cached_rotation(store.reviewers)
         data = None
         if rotation:
             data = {
@@ -254,7 +254,7 @@ def register(server: FastMCP, store: Store) -> None:
             "search_query": routing.SEARCH,
             "rotation_cache": data,
             "requires_refresh": not data or not data["fresh"],
-            "unavailable": sorted(routing.get_unavailable(store.db)),
+            "unavailable": sorted(routing.get_unavailable(store.reviewers)),
         }
 
     @server.tool(annotations=LOCAL_WRITE)
@@ -268,7 +268,7 @@ def register(server: FastMCP, store: Store) -> None:
         remembered roster."""
         with store.atomic():
             rotation = routing.cache_slack_observation(
-                store.db, message_text, source_url, observed_at
+                store.reviewers, message_text, source_url, observed_at
             )
         return {
             "usernames": list(rotation.usernames),
@@ -283,9 +283,9 @@ def register(server: FastMCP, store: Store) -> None:
         into the sprint-buddy pick; routing only, nothing on GitLab."""
         with store.atomic():
             if available:
-                routing.clear_unavailable(store.db, username)
+                routing.clear_unavailable(store.reviewers, username)
             else:
-                routing.mark_unavailable(store.db, username, reason)
+                routing.mark_unavailable(store.reviewers, username, reason)
         return {"username": username, "available": available, "reason": reason}
 
     @server.tool(

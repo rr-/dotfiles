@@ -140,26 +140,17 @@ def post(store: Store, item: int, text: str, author: str = "user") -> str:
     text = message_text(text)
     at = now()
     with store.atomic():
-        cursor = store.db.execute(
-            "INSERT INTO threads (kind, item, question, status, created)"
-            " VALUES (?, ?, ?, 'open', ?)",
-            (KIND, item, " ".join(text.split())[:SUMMARY], at),
-        )
-        ref = f"m{cursor.lastrowid}"
-        store.db.execute(
-            "UPDATE threads SET ref = ? WHERE id = ?", (ref, cursor.lastrowid)
-        )
-        add(store, cursor.lastrowid or 0, item, ref, author, text, at)
+        thread = store.threads.open(KIND, item, " ".join(text.split())[:SUMMARY], at)
+        ref = f"m{thread}"
+        store.threads.set_ref(thread, ref)
+        add(store, thread, item, ref, author, text, at)
     return ref
 
 
 def add(
     store: Store, thread: int, item: int, ref: str, author: str, text: str, at: str
 ) -> None:
-    store.db.execute(
-        "INSERT INTO messages (thread, author, text, at) VALUES (?, ?, ?, ?)",
-        (thread, author, text, at),
-    )
+    store.threads.add_message(thread, author, text, at)
     store.event(
         item, "message", {"thread": ref, "author": author, "text": text}, actor=author
     )
@@ -168,9 +159,7 @@ def add(
 def find(store: Store, ref: str) -> sqlite3.Row | None:
     if not REF.fullmatch(ref.strip()):
         return None
-    return store.db.execute(
-        "SELECT * FROM threads WHERE kind = ? AND ref = ?", (KIND, ref.strip())
-    ).fetchone()
+    return store.threads.by_ref(KIND, ref.strip())
 
 
 def reply(store: Store, ref: str, text: str, author: str = "agent") -> dict[str, Any]:
@@ -187,18 +176,11 @@ def reply(store: Store, ref: str, text: str, author: str = "agent") -> dict[str,
 
 def threads(store: Store, item: int | None = None) -> list[dict[str, Any]]:
     """Message threads, oldest first, each with its messages."""
-    query = "SELECT * FROM threads WHERE kind = ? AND status = 'open'"
-    args: list[Any] = [KIND]
-    if item is not None:
-        query += " AND item = ?"
-        args.append(item)
     out = []
-    for t in store.db.execute(query + " ORDER BY id", args).fetchall():
+    for t in store.threads.open_of(KIND, item):
         said = [
             {"author": m["author"], "text": m["text"], "created": m["at"]}
-            for m in store.db.execute(
-                "SELECT * FROM messages WHERE thread = ? ORDER BY at, id", (t["id"],)
-            )
+            for m in store.threads.messages(t["id"])
         ]
         out.append(
             {
@@ -213,6 +195,10 @@ def threads(store: Store, item: int | None = None) -> list[dict[str, Any]]:
 
 def waiting(store: Store) -> dict[int, dict[str, Any]]:
     """Items with a message on an agent: the oldest such thread of each."""
+    return store.memo("waiting", lambda: find_waiting(store))
+
+
+def find_waiting(store: Store) -> dict[int, dict[str, Any]]:
     found: dict[int, dict[str, Any]] = {}
     for t in threads(store):
         if t["waiting"]:
@@ -233,19 +219,16 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     commit dropped or renamed on the branch has no page to be seen on). Each
     item: how many, and the newest's time, local and naive like every
     other state's since (git review writes UTC)."""
+    return store.memo("unread", lambda: find_unread(store))
+
+
+def find_unread(store: Store) -> dict[int, tuple[int, str]]:
     signed: dict[int, str] = {}  # the last close with every commit approved
-    for item, at in store.db.execute(
-        "SELECT item, MAX(at) FROM events WHERE kind = 'review_closed'"
-        " AND json_extract(payload, '$.outcome') = 'land' GROUP BY item"
-    ):
+    for item, at in store.events.last_landings():
         local = datetime.datetime.fromisoformat(at)
         signed[item] = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     shown: dict[int, tuple[str, set[str]]] = {}  # the last close's commits
-    for item, at, verdicts in store.db.execute(
-        "SELECT e.item, e.at, json_extract(e.payload, '$.verdicts') FROM events e"
-        " WHERE e.id IN (SELECT MAX(id) FROM events WHERE kind = 'review_closed'"
-        " GROUP BY item)"
-    ):
+    for item, at, verdicts in store.events.last_closes():
         titles = {
             str(v.get("title") or "")
             for v in json.loads(verdicts or "[]")
@@ -256,14 +239,7 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
             utc = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             shown[item] = (utc, titles)
     found: dict[int, tuple[int, str]] = {}
-    for item, author, at, record, root in store.db.execute(
-        "SELECT t.item, m.author, m.at, m.record, t.record FROM threads t"
-        " JOIN messages m ON m.thread = t.id"
-        " WHERE t.kind = 'code' AND t.status = 'open' AND t.item IS NOT NULL"
-        " AND m.id = ("
-        "  SELECT n.id FROM messages n WHERE n.thread = t.id"
-        "  ORDER BY n.at DESC, n.id DESC LIMIT 1)"
-    ):
+    for item, author, at, record, root in store.threads.newest_code_replies():
         if author in USER_AUTHORS or json.loads(record or "{}").get("seen"):
             continue
         if at <= signed.get(item, ""):

@@ -158,7 +158,7 @@ def test_merge_runs_through_the_adapter_at_the_seen_head(store) -> None:
             {"sha": "abc123"},
         )
     ]
-    event = store.events(row["id"], ("action",))[-1]
+    event = store.events.of(row["id"], ("action",))[-1]
     assert json.loads(event["payload"])["verb"] == "merge"
 
 

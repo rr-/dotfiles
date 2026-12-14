@@ -101,14 +101,11 @@ def chosen(
 
 
 def states(store: Store) -> dict[str, dict[str, Any]]:
-    return {
-        row["connector"]: dict(row)
-        for row in store.db.execute("SELECT * FROM sync_state ORDER BY connector")
-    }
+    return {row["connector"]: dict(row) for row in store.sync.states()}
 
 
 def finished(store: Store) -> str:
-    return store.meta("sync_finished")
+    return store.sync.meta("sync_finished")
 
 
 def status(store: Store, cfg: Config, identity: str | None = None) -> dict[str, Any]:
@@ -238,7 +235,7 @@ def run(
         except Exception as error:
             results["landed"] = f"error: {describe(error)}"
         with store.atomic():
-            store.set_meta("sync_finished", now())
+            store.sync.set_meta("sync_finished", now())
         touch(store)
         return results
 
@@ -250,12 +247,7 @@ def strays(store: Store, cfg: Config, done: list[tuple[Connector, Any]]) -> list
     stray shows under the wrong identity's tab. Says what moved."""
     said = []
     for connector, adapter in done:
-        rows = store.db.execute(
-            "SELECT id, ext_key FROM items WHERE source = ? AND deleted IS NULL"
-            " AND kind IN ('ticket', 'mr')",
-            (connector.name,),
-        ).fetchall()
-        for row in rows:
+        for row in store.items.held_by(connector.name):
             if adapter.owns(row["ext_key"]):
                 continue
             owner = next(
@@ -264,26 +256,17 @@ def strays(store: Store, cfg: Config, done: list[tuple[Connector, Any]]) -> list
             )
             if owner is None:
                 continue
-            twin = store.db.execute(
-                "SELECT id FROM items WHERE source = ? AND ext_key = ?"
-                " AND deleted IS NULL",
-                (owner.name, row["ext_key"]),
-            ).fetchone()
+            twin = store.items.twin(owner.name, row["ext_key"])
             with store.atomic():
                 if twin is not None:
-                    store.db.execute(
-                        "UPDATE items SET deleted = ? WHERE id = ?", (now(), row["id"])
-                    )
+                    store.items.mark_deleted(row["id"], now())
                     store.event(
                         row["id"],
                         "delete",
                         {"id": row["ext_key"], "why": f"{owner.name} has it"},
                     )
                 else:
-                    store.db.execute(
-                        "UPDATE items SET source = ?, identity = ? WHERE id = ?",
-                        (owner.name, owner.identity, row["id"]),
-                    )
+                    store.items.hand_over(row["id"], owner.name, owner.identity)
                     store.event(
                         row["id"],
                         "move",
@@ -301,21 +284,10 @@ def describe(error: Exception) -> str:
 def record(
     store: Store, name: str, cursor: str | None = None, error: str | None = None
 ) -> None:
-    with store.atomic():
-        if error is None:
-            store.db.execute(
-                "INSERT INTO sync_state (connector, cursor, last_ok, last_error)"
-                " VALUES (?, ?, ?, NULL) ON CONFLICT(connector) DO UPDATE SET"
-                " cursor = excluded.cursor, last_ok = excluded.last_ok,"
-                " last_error = NULL",
-                (name, cursor, now()),
-            )
-        else:
-            store.db.execute(
-                "INSERT INTO sync_state (connector, last_error) VALUES (?, ?)"
-                " ON CONFLICT(connector) DO UPDATE SET last_error = excluded.last_error",
-                (name, error),
-            )
+    if error is None:
+        store.sync.record_ok(name, cursor, now())
+    else:
+        store.sync.record_error(name, error)
 
 
 def fetch(store: Store, cfg: Config, connector: Connector, adapter: Any) -> dict:
@@ -329,14 +301,7 @@ def fetch(store: Store, cfg: Config, connector: Connector, adapter: Any) -> dict
         counts[what] = counts.get(what, 0) + 1
         touch(store)
     cutoff = (datetime.datetime.now() - STALE).isoformat()
-    stale = store.db.execute(
-        "SELECT ext_key FROM items WHERE source = ? AND deleted IS NULL AND kind IN"
-        " ('ticket', 'mr') AND state NOT IN ('merged', 'closed') AND"
-        " COALESCE(json_extract(remote, '$.status_type'), '') NOT IN"
-        " ('completed', 'canceled', 'duplicate') AND (synced_at IS NULL OR"
-        " synced_at < ?) ORDER BY synced_at LIMIT ?",
-        (connector.name, cutoff, PER_RUN + len(seen)),
-    ).fetchall()
+    stale = store.items.stale(connector.name, cutoff, PER_RUN + len(seen))
     refreshed = 0
     for row in stale:
         if row["ext_key"] in seen or refreshed >= PER_RUN:
@@ -354,16 +319,10 @@ def fetch(store: Store, cfg: Config, connector: Connector, adapter: Any) -> dict
 def dangling(store: Store, cfg: Config, connector: Connector, adapter: Any) -> int:
     """Items links of the connector's identity name and nothing holds yet."""
     present = set()
-    for row in store.db.execute(
-        "SELECT * FROM items WHERE deleted IS NULL AND kind IN ('ticket', 'mr')"
-    ):
+    for row in store.items.remote_rows():
         present |= set(rem.refs(row))
     wanted = []
-    for link in store.db.execute(
-        "SELECT DISTINCT l.other FROM links l JOIN items i ON i.id = l.item WHERE"
-        " i.identity = ? AND l.via IN ('key', 'remote')",
-        (connector.identity,),
-    ):
+    for link in store.links.wanted_by(connector.identity):
         other = link["other"]
         if other in present:
             continue
@@ -371,7 +330,7 @@ def dangling(store: Store, cfg: Config, connector: Connector, adapter: Any) -> i
         if adapter.owns(key):
             wanted.append(key)
     missing_key = f"sync_missing:{connector.name}"
-    missing: dict[str, str] = json.loads(store.meta(missing_key, "{}") or "{}")
+    missing: dict[str, str] = json.loads(store.sync.meta(missing_key, "{}") or "{}")
     retry = (datetime.datetime.now() - RETRY_MISSING).isoformat()
     count = 0
     for key in wanted[:DANGLING_PER_RUN]:
@@ -385,7 +344,7 @@ def dangling(store: Store, cfg: Config, connector: Connector, adapter: Any) -> i
         count += 1
         touch(store)
     with store.atomic():
-        store.set_meta(missing_key, json.dumps(missing))
+        store.sync.set_meta(missing_key, json.dumps(missing))
     return count
 
 

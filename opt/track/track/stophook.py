@@ -109,7 +109,7 @@ def verdict(event: dict[str, Any], store: Store, cfg: config.Config) -> str | No
     if plan.row(here.ticket).get("status") != Word.AGENT:
         return None
     item = store.item_id(here.project, here.ticket)
-    events = store.events(item)
+    events = store.events.of(item)
     moves = [when(e["at"]) for e in events if moved(e)]
     last_move = max(moves, default=None)
     start = turn_start(event.get("transcript_path"))
@@ -145,7 +145,7 @@ def verdict(event: dict[str, Any], store: Store, cfg: config.Config) -> str | No
 def main(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
     try:
         event = json.load(stdin)
-        db = paths.db()
+        db = paths.database()
         if not isinstance(event, dict) or not Path(db).exists():
             return
         store = Store(db, actor="hook")

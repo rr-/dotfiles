@@ -19,7 +19,7 @@ import datetime
 import json
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +254,17 @@ def connect(path: Path) -> sqlite3.Connection:
     return db
 
 
+def snapshot(source: Path, target: Path) -> None:
+    """Copies a database read-only into a new file, even while it is in use."""
+    reader = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    writer = sqlite3.connect(target)
+    try:
+        reader.backup(writer)
+    finally:
+        writer.close()
+        reader.close()
+
+
 class SqliteStore:
     def __init__(
         self,
@@ -261,15 +272,43 @@ class SqliteStore:
         actor: str = "user",
         session: str | None = None,
     ) -> None:
-        self.path = path or paths.db()
+        self.path = path or paths.database()
         self.home = self.path
         self.actor = actor
         self.session = session or os.environ.get("CLAUDE_SESSION_ID") or None
         self.db = connect(self.path)
+        self.items = ItemStore(self)
+        self.events = EventStore(self)
+        self.links = LinkStore(self)
+        self.threads = ThreadStore(self)
+        self.sessions = SessionStore(self)
+        self.sync = SyncStore(self)
+        self.reviewers = ReviewerStore(self)
         self.depth = 0
         self.tx_at: str | None = None
         self.project_touched = ""
+        # What memo() keeps, and the database's version it was read at.
+        self.memos: dict[Any, Any] = {}
+        self.memo_version: tuple[int, int] | None = None
         self.migrate()
+
+    def memo(self, key: Any, compute: Callable[[], Any]) -> Any:
+        """compute(), kept while the database stays as it was read: until
+        this connection changes it or another commits. One look at the
+        live view asks the same whole-database questions many times over.
+        Never kept inside a transaction, which may still roll back; the
+        result is shared, so callers must not change it."""
+        if self.db.in_transaction:
+            return compute()
+        version = (
+            self.db.execute("PRAGMA data_version").fetchone()[0],
+            self.db.total_changes,
+        )
+        if version != self.memo_version:
+            self.memo_version, self.memos = version, {}
+        if key not in self.memos:
+            self.memos[key] = compute()
+        return self.memos[key]
 
     def migrate(self) -> None:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -378,6 +417,13 @@ class SqliteStore:
     def close(self) -> None:
         self.db.close()
 
+    def set_busy_timeout(self, ms: int) -> None:
+        self.db.execute(f"PRAGMA busy_timeout={ms}")
+
+    def copy_to(self, target: Path) -> None:
+        """A consistent copy of the database, as a new file."""
+        self.db.execute("VACUUM INTO ?", (str(target),))
+
     @contextlib.contextmanager
     def atomic(self) -> Iterator[None]:
         """One transaction around everything inside, however deeply nested."""
@@ -411,41 +457,7 @@ class SqliteStore:
         actor: str | None = None,
     ) -> bool:
         """Appends an event; with a key seen before, adds nothing and says so."""
-        cursor = self.db.execute(
-            "INSERT OR IGNORE INTO events (item, kind, at, actor, session, payload, key)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                item,
-                kind,
-                at or self.tx_at or now(),
-                actor or self.actor,
-                self.session,
-                json.dumps(payload or {}, ensure_ascii=False),
-                key,
-            ),
-        )
-        return cursor.rowcount > 0
-
-    def events(self, item: int, kinds: tuple[str, ...] = ()) -> list[sqlite3.Row]:
-        query = "SELECT * FROM events WHERE item = ?"
-        args: list[Any] = [item]
-        if kinds:
-            query += f" AND kind IN ({','.join('?' * len(kinds))})"
-            args.extend(kinds)
-        return self.db.execute(query + " ORDER BY id", args).fetchall()
-
-    def meta(self, key: str, default: str = "") -> str:
-        found = self.db.execute(
-            "SELECT value FROM meta WHERE key = ?", (key,)
-        ).fetchone()
-        return found[0] if found else default
-
-    def set_meta(self, key: str, value: str) -> None:
-        self.db.execute(
-            "INSERT INTO meta (key, value) VALUES (?, ?)"
-            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
+        return self.events.add(item, kind, payload, at, key, actor)
 
     # Items
 
@@ -469,6 +481,14 @@ class SqliteStore:
         last item when no live one has the id."""
         if not ticket:
             return self.project_row(name)["id"]
+        # The live one through items_live; the scan below only when none is.
+        found = self.db.execute(
+            "SELECT id FROM items WHERE project = ? AND kind = 'ticket' AND slug = ?"
+            " AND deleted IS NULL",
+            (name, ticket),
+        ).fetchone()
+        if found is not None:
+            return found[0]
         found = self.db.execute(
             "SELECT id FROM items WHERE kind = 'ticket' AND project = ? AND slug = ?"
             " ORDER BY deleted IS NOT NULL, id DESC",
@@ -657,7 +677,7 @@ class SqliteStore:
         """Puts back the state the project had when it was last retired."""
         with self.atomic():
             project = self.project_row(name)
-            last = self.events(project["id"], ("retire",))
+            last = self.events.of(project["id"], ("retire",))
             before = json.loads(last[-1]["payload"]) if last else {}
             self.db.execute(
                 "UPDATE items SET state = ?, reason = ?, why = ?, updated = ?"
@@ -998,15 +1018,6 @@ class SqliteStore:
         """Whether the ticket had notes; deleting it keeps them, in its events."""
         return ticket in self.noted(name)
 
-    def link(self, item: int, other: str, via: str, title: str = "") -> None:
-        """Records a link once; a title given again replaces the old one."""
-        self.db.execute(
-            "INSERT INTO links (item, other, via, created, title) VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT (item, other, via) DO UPDATE SET title = excluded.title"
-            " WHERE excluded.title != ''",
-            (item, other, via, now(), title),
-        )
-
     # What an import sets as it finds it
 
     def set_notes_head(self, item: int, status: str, preamble: str) -> bool:
@@ -1159,8 +1170,8 @@ class SqliteStore:
         """Takes the next id, counted across all projects and never reused."""
         with self.atomic():
             highest = self.db.execute("SELECT MAX(num) FROM threads").fetchone()[0] or 0
-            last = max(highest, int(self.meta("decision_seq", "0") or 0))
-            self.set_meta("decision_seq", str(last + 1))
+            last = max(highest, int(self.sync.meta("decision_seq", "0") or 0))
+            self.sync.set_meta("decision_seq", str(last + 1))
         return f"q{last + 1}"
 
     # History
@@ -1189,3 +1200,1081 @@ class SqliteStore:
 
 
 Store = SqliteStore
+
+
+# The specific stores: one per table group, all over the one connection.
+# Every write runs in atomic(), so what a write must also do has one place.
+
+DatabaseError = sqlite3.Error
+
+
+class Table:
+    def __init__(self, store: SqliteStore) -> None:
+        self.store = store
+        self.db = store.db
+
+
+class ItemStore(Table):
+    def every(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM items").fetchall()
+
+    def live(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM items WHERE deleted IS NULL ORDER BY id"
+        ).fetchall()
+
+    def remote(self, identity: str | None = None) -> list[sqlite3.Row]:
+        """Every synced ticket and change request, the identity's if given."""
+        query = (
+            "SELECT * FROM items WHERE kind IN ('ticket', 'mr') AND source != 'local'"
+            " AND deleted IS NULL"
+        )
+        args: tuple[str, ...] = ()
+        if identity:
+            query += " AND identity = ?"
+            args = (identity,)
+        return self.db.execute(query + " ORDER BY id", args).fetchall()
+
+    def by_key(self, source: str, key: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM items WHERE source = ? AND ext_key = ? AND deleted IS NULL"
+            " AND kind IN ('ticket', 'mr')",
+            (source, key),
+        ).fetchone()
+
+    REMOTE_BASE = (
+        "SELECT * FROM items WHERE kind IN ('ticket', 'mr') AND source != 'local'"
+        " AND deleted IS NULL AND "
+    )
+    REMOTE_MATCH = {
+        "key": "ext_key = ?",
+        "ref": "json_extract(remote, '$.ref') = ?",
+        "legacy": "json_extract(remote, '$.legacy') = ?",
+        "url": "rtrim(json_extract(remote, '$.url'), '/') = ?",
+    }
+
+    def remote_by_key(self, source: str, key: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            self.REMOTE_BASE + "source = ? AND ext_key = ?", (source, key)
+        ).fetchone()
+
+    def remote_matching(self, field: str, value: str) -> list[sqlite3.Row]:
+        """Synced items whose key, ref, legacy key or URL is the value; field
+        key_ending matches a key that ends in it."""
+        if field == "key_ending":
+            return self.db.execute(
+                self.REMOTE_BASE + "ext_key LIKE ?", (f"%{value}",)
+            ).fetchall()
+        return self.db.execute(
+            self.REMOTE_BASE + self.REMOTE_MATCH[field], (value,)
+        ).fetchall()
+
+    def ongoing_local(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM items WHERE source = 'local' AND kind = 'ticket'"
+            " AND state IN ('user', 'agent', 'other') AND deleted IS NULL"
+        ).fetchall()
+
+    def add_remote(
+        self,
+        identity: str,
+        kind: str,
+        source: str,
+        key: str,
+        project: str,
+        title: str,
+        state: str,
+        remote: str,
+        synced: str | None,
+        at: str | None,
+    ) -> int:
+        """A synced item, seen at synced, made and updated at."""
+        with self.store.atomic():
+            cursor = self.db.execute(
+                "INSERT INTO items (identity, kind, source, ext_key, project, slug,"
+                " title, state, remote, synced_at, created, updated) VALUES"
+                " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identity, kind, source, key, project, key, title, state, remote)
+                + (synced, at, at),
+            )
+        return cursor.lastrowid or 0
+
+    def set_remote(
+        self,
+        item: int,
+        title: str,
+        state: str,
+        remote: str,
+        at: str,
+        identity: str,
+        changed: bool,
+    ) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE items SET title = ?, state = ?, remote = ?, synced_at = ?,"
+                " identity = ?"
+                + (", updated = ?" if changed else "")
+                + " WHERE id = ?",
+                (title, state, remote, at, identity, *((at,) if changed else ()), item),
+            )
+
+    def held_by(self, source: str) -> list[sqlite3.Row]:
+        """The connector's tickets and change requests: id and key."""
+        return self.db.execute(
+            "SELECT id, ext_key FROM items WHERE source = ? AND deleted IS NULL"
+            " AND kind IN ('ticket', 'mr')",
+            (source,),
+        ).fetchall()
+
+    def twin(self, source: str, key: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT id FROM items WHERE source = ? AND ext_key = ? AND deleted IS NULL",
+            (source, key),
+        ).fetchone()
+
+    def mark_deleted(self, item: int, at: str) -> None:
+        with self.store.atomic():
+            self.db.execute("UPDATE items SET deleted = ? WHERE id = ?", (at, item))
+
+    def hand_over(self, item: int, source: str, identity: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE items SET source = ?, identity = ? WHERE id = ?",
+                (source, identity, item),
+            )
+
+    def stale(self, source: str, cutoff: str, limit: int) -> list[sqlite3.Row]:
+        """Open remote items not synced since the cutoff, oldest first."""
+        return self.db.execute(
+            "SELECT ext_key FROM items WHERE source = ? AND deleted IS NULL AND kind IN"
+            " ('ticket', 'mr') AND state NOT IN ('merged', 'closed') AND"
+            " COALESCE(json_extract(remote, '$.status_type'), '') NOT IN"
+            " ('completed', 'canceled', 'duplicate') AND (synced_at IS NULL OR"
+            " synced_at < ?) ORDER BY synced_at LIMIT ?",
+            (source, cutoff, limit),
+        ).fetchall()
+
+    def remote_rows(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM items WHERE deleted IS NULL AND kind IN ('ticket', 'mr')"
+        ).fetchall()
+
+    def owned_projects(self, agent: str, names: list[str]) -> list[str]:
+        """The projects among names the agent owns, by name."""
+        marks = ", ".join("?" * len(names))
+        return [
+            r[0]
+            for r in self.db.execute(
+                "SELECT slug FROM items WHERE kind = 'project' AND deleted IS NULL"
+                f" AND owner = ? AND slug IN ({marks}) ORDER BY slug",
+                (agent, *names),
+            )
+        ]
+
+    def mr_by_key(self, key: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM items WHERE ext_key = ? AND kind = 'mr' AND deleted IS NULL",
+            (key,),
+        ).fetchone()
+
+    def has_ticket(self, project: str, slug: str) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM items WHERE project = ? AND slug = ?"
+                " AND kind = 'ticket' AND deleted IS NULL",
+                (project, slug),
+            ).fetchone()
+            is not None
+        )
+
+    def has_children(self, parent: int) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM items WHERE parent = ? AND deleted IS NULL", (parent,)
+            ).fetchone()
+            is not None
+        )
+
+    def child_tickets(self, parent: int) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM items WHERE parent = ? AND kind = 'ticket'"
+            " AND deleted IS NULL",
+            (parent,),
+        ).fetchall()
+
+    def move(self, item: int, parent: int) -> None:
+        """Puts the item last under the parent."""
+        with self.store.atomic():
+            last = self.db.execute(
+                "SELECT MAX(pos) FROM items WHERE parent = ? AND deleted IS NULL",
+                (parent,),
+            ).fetchone()[0]
+            self.db.execute(
+                "UPDATE items SET parent = ?, pos = ? WHERE id = ?",
+                (parent, (last if last is not None else -1) + 1, item),
+            )
+
+    def set_project(self, item: int, project: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE items SET project = ? WHERE id = ?", (project, item)
+            )
+
+
+class EventStore(Table):
+    def add(
+        self,
+        item: int | None,
+        kind: str,
+        payload: dict[str, Any] | None = None,
+        at: str | None = None,
+        key: str | None = None,
+        actor: str | None = None,
+    ) -> bool:
+        """Appends an event; with a key seen before, adds nothing and says so."""
+        with self.store.atomic():
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO events"
+                " (item, kind, at, actor, session, payload, key)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item,
+                    kind,
+                    at or self.store.tx_at or now(),
+                    actor or self.store.actor,
+                    self.store.session,
+                    json.dumps(payload or {}, ensure_ascii=False),
+                    key,
+                ),
+            )
+        return cursor.rowcount > 0
+
+    def of(self, item: int, kinds: tuple[str, ...] = ()) -> list[sqlite3.Row]:
+        query = "SELECT * FROM events WHERE item = ?"
+        args: list[Any] = [item]
+        if kinds:
+            query += f" AND kind IN ({','.join('?' * len(kinds))})"
+            args.extend(kinds)
+        return self.db.execute(query + " ORDER BY id", args).fetchall()
+
+    def latest(self, item: int, limit: int) -> list[sqlite3.Row]:
+        """The item's newest events, newest first."""
+        return self.db.execute(
+            "SELECT * FROM events WHERE item = ? ORDER BY id DESC LIMIT ?",
+            (item, limit),
+        ).fetchall()
+
+    def tasks(self, identity: str | None) -> list[sqlite3.Row]:
+        """Task flags and resolutions with their item's key, oldest first."""
+        query = (
+            "SELECT e.at, e.kind, e.payload, i.ext_key FROM events e JOIN items i ON"
+            " i.id = e.item WHERE e.kind IN ('task_flagged', 'task_resolved')"
+        )
+        args: tuple[str, ...] = ()
+        if identity:
+            query += " AND i.identity = ?"
+            args = (identity,)
+        return self.db.execute(query + " ORDER BY e.at, e.id", args).fetchall()
+
+    def user_reviews(self, project: str | None) -> list[sqlite3.Row]:
+        """The user's review comments, replies and verdicts, with their item."""
+        query = (
+            "SELECT e.id, e.at, e.payload, i.project, i.slug, i.kind AS item_kind"
+            " FROM events e LEFT JOIN items i ON i.id = e.item WHERE e.actor = 'user'"
+            " AND e.kind IN ('review_comment', 'review_reply', 'review_verdict')"
+            " AND e.key IS NULL"  # imported history is not news
+        )
+        args: tuple[str, ...] = ()
+        if project:
+            query += " AND i.project = ?"
+            args = (project,)
+        return self.db.execute(query + " ORDER BY e.id", args).fetchall()
+
+    def review_sessions(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT id, kind, payload FROM events WHERE kind IN"
+            " ('review_opened', 'review_closed') ORDER BY id"
+        ).fetchall()
+
+    def review_closes(self, project: str | None) -> list[sqlite3.Row]:
+        query = (
+            "SELECT e.id, e.at, e.payload, i.project, i.slug, i.kind AS item_kind"
+            " FROM events e LEFT JOIN items i ON i.id = e.item"
+            " WHERE e.kind = 'review_closed' AND e.key IS NULL"
+        )
+        args: tuple[str, ...] = ()
+        if project:
+            query += " AND i.project = ?"
+            args = (project,)
+        return self.db.execute(query + " ORDER BY e.id", args).fetchall()
+
+    def user_moves(self, since: str, project: str | None) -> list[sqlite3.Row]:
+        """The user's own status changes since a time."""
+        query = (
+            "SELECT e.id, e.at, e.payload, i.project, i.slug, i.kind AS item_kind"
+            " FROM events e JOIN items i ON i.id = e.item WHERE e.kind = 'status'"
+            " AND e.actor = 'user' AND e.key IS NULL AND e.at >= ?"
+        )
+        args: tuple[str, ...] = (since,)
+        if project:
+            query += " AND i.project = ?"
+            args += (project,)
+        return self.db.execute(query + " ORDER BY e.id", args).fetchall()
+
+    def owner_changes(self, since: str, project: str | None) -> list[sqlite3.Row]:
+        query = (
+            "SELECT e.id, e.at, e.actor, e.payload, i.slug FROM events e"
+            " JOIN items i ON i.id = e.item WHERE e.kind = 'owner' AND e.at >= ?"
+        )
+        args: tuple[str, ...] = (since,)
+        if project:
+            query += " AND i.slug = ?"
+            args += (project,)
+        return self.db.execute(query + " ORDER BY e.id", args).fetchall()
+
+    def observations(self, since: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT e.id, e.at, e.payload, e.item FROM events e WHERE"
+            " e.kind = 'observe' AND e.key IS NULL AND e.at >= ? ORDER BY e.id",
+            (since,),
+        ).fetchall()
+
+    def last_landings(self) -> list[sqlite3.Row]:
+        """When each item's review last closed with every commit approved."""
+        return self.db.execute(
+            "SELECT item, MAX(at) FROM events WHERE kind = 'review_closed'"
+            " AND json_extract(payload, '$.outcome') = 'land' GROUP BY item"
+        ).fetchall()
+
+    def last_closes(self) -> list[sqlite3.Row]:
+        """Each item's last review close: item, time and verdicts."""
+        return self.db.execute(
+            "SELECT e.item, e.at, json_extract(e.payload, '$.verdicts') FROM events e"
+            " WHERE e.id IN (SELECT MAX(id) FROM events WHERE kind = 'review_closed'"
+            " GROUP BY item)"
+        ).fetchall()
+
+    def last_burial(self, item: int) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT id, kind, payload FROM events WHERE item = ? AND kind IN"
+            " ('bury', 'unbury', 'resurface') ORDER BY id DESC LIMIT 1",
+            (item,),
+        ).fetchone()
+
+    def last_burials(self) -> list[sqlite3.Row]:
+        """Each buried-or-not item's newest bury, unbury or resurface."""
+        return self.db.execute(
+            "SELECT e.item, e.kind FROM events e JOIN (SELECT item, max(id) AS id"
+            " FROM events WHERE kind IN ('bury', 'unbury', 'resurface')"
+            " GROUP BY item) last ON e.id = last.id"
+        ).fetchall()
+
+    def history(
+        self, kinds: tuple[str, ...], items: list[int] | None = None
+    ) -> list[sqlite3.Row]:
+        """Events of the kinds, oldest first, of the items if given."""
+        query = (
+            f"SELECT id, item, kind, at, actor, payload FROM events WHERE kind IN"
+            f" ({','.join('?' * len(kinds))})"
+        )
+        args: list[Any] = list(kinds)
+        if items is not None:
+            query += f" AND item IN ({','.join('?' * len(items))})"
+            args += items
+        return self.db.execute(query + " ORDER BY at, id", args).fetchall()
+
+    def has_key(self, key: str) -> bool:
+        return (
+            self.db.execute("SELECT 1 FROM events WHERE key = ?", (key,)).fetchone()
+            is not None
+        )
+
+    def verdicts_and_prunes(self, repo: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT kind, payload FROM events WHERE kind IN ('review_verdict',"
+            " 'review_prune') AND json_extract(payload, '$.repo') = ? ORDER BY id",
+            (repo,),
+        ).fetchall()
+
+    def review_extent(
+        self, kinds: tuple[str, ...], repo: str
+    ) -> tuple[int, int | None]:
+        """How many events of the kinds the repository has, and the newest id."""
+        found = self.db.execute(
+            f"SELECT COUNT(*), MAX(id) FROM events WHERE kind IN"
+            f" ({','.join('?' * len(kinds))}) AND json_extract(payload, '$.repo') = ?",
+            (*kinds, repo),
+        ).fetchone()
+        return found[0], found[1]
+
+    def handed_off_leaf(self, projects: list[str], rng: str) -> int | None:
+        """The leaf ticket of the projects whose latest handoff names the range."""
+        found = self.db.execute(
+            "SELECT e.item FROM events e JOIN items i ON i.id = e.item"
+            " WHERE e.kind = 'handoff' AND json_extract(e.payload, '$.range') = ?"
+            f" AND i.project IN ({','.join('?' * len(projects))})"
+            " AND i.kind = 'ticket' AND i.deleted IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent = i.id"
+            "  AND c.deleted IS NULL)"
+            " ORDER BY e.id DESC LIMIT 1",
+            (rng, *projects),
+        ).fetchone()
+        return found["item"] if found else None
+
+    def open_reviews(self) -> list[sqlite3.Row]:
+        """review_opened events with no review_closed, oldest first."""
+        return self.db.execute(
+            "SELECT * FROM events o WHERE o.kind = 'review_opened' AND NOT EXISTS"
+            " (SELECT 1 FROM events c WHERE c.kind = 'review_closed'"
+            " AND json_extract(c.payload, '$.opened') = o.id) ORDER BY o.id"
+        ).fetchall()
+
+    def user_comments_since(self, after: int, repo: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT payload FROM events WHERE id > ? AND actor = 'user' AND kind IN"
+            " ('review_comment', 'review_reply') AND json_extract(payload, '$.repo') = ?"
+            " ORDER BY id",
+            (after, repo),
+        ).fetchall()
+
+    def review_closed(self, opened: int) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM events WHERE kind = 'review_closed'"
+                " AND json_extract(payload, '$.opened') = ?",
+                (opened,),
+            ).fetchone()
+            is not None
+        )
+
+    def last_close_since(self, since: int, item: int) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT payload FROM events WHERE kind = 'review_closed' AND id > ?"
+            " AND item = ? ORDER BY id DESC LIMIT 1",
+            (since, item),
+        ).fetchone()
+
+    def newest(self) -> int:
+        return self.db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
+
+    def placed(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT item, payload FROM events WHERE kind = 'place' ORDER BY id"
+        ).fetchall()
+
+    def moved_at(self, project: str) -> dict[int, str]:
+        """When each item of the project last moved, news-wise."""
+        return {
+            row[0]: row[1]
+            for row in self.db.execute(
+                "SELECT e.item, MAX(e.at) FROM events e JOIN items i ON i.id = e.item"
+                " WHERE i.project = ? AND e.kind IN ('status', 'handoff', 'add',"
+                " 'edit', 'ask', 'reply', 'message') GROUP BY e.item",
+                (project,),
+            )
+        }
+
+
+class LinkStore(Table):
+    def add(self, item: int, other: str, via: str, title: str = "") -> None:
+        """Records a link once; a title given again replaces the old one."""
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO links (item, other, via, created, title)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT (item, other, via) DO UPDATE SET title = excluded.title"
+                " WHERE excluded.title != ''",
+                (item, other, via, now(), title),
+            )
+
+    def wanted_by(self, identity: str) -> list[sqlite3.Row]:
+        """The keys and remotes the identity's items link to."""
+        return self.db.execute(
+            "SELECT DISTINCT l.other FROM links l JOIN items i ON i.id = l.item WHERE"
+            " i.identity = ? AND l.via IN ('key', 'remote')",
+            (identity,),
+        ).fetchall()
+
+    def clear_via(self, item: int, vias: tuple[str, ...]) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                f"DELETE FROM links WHERE item = ? AND via IN ({','.join('?' * len(vias))})",
+                (item, *vias),
+            )
+
+    def between(self) -> list[sqlite3.Row]:
+        """Every link but a branch's: item, other and how."""
+        return self.db.execute(
+            "SELECT item, other, via FROM links WHERE via != 'branch'"
+        ).fetchall()
+
+    def drop_between(
+        self, via: str, one: int, theirs: list[str], two: int, mine: list[str]
+    ) -> None:
+        """Forgets the links of one kind between two items, either way."""
+        with self.store.atomic():
+            self.db.execute(
+                f"DELETE FROM links WHERE via = ? AND ((item = ? AND other IN"
+                f" ({','.join('?' * len(theirs))})) OR (item = ? AND other IN"
+                f" ({','.join('?' * len(mine))})))",
+                (via, one, *theirs, two, *mine),
+            )
+
+    def retarget(self, old: str, new: str) -> None:
+        with self.store.atomic():
+            self.db.execute("UPDATE links SET other = ? WHERE other = ?", (new, old))
+
+    def branches(self, item: int) -> list[str]:
+        return [
+            str(r["other"])
+            for r in self.db.execute(
+                "SELECT other FROM links WHERE item = ? AND via = 'branch'"
+                " ORDER BY other",
+                (item,),
+            )
+        ]
+
+    def has_branch(self, item: int) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM links WHERE item = ? AND via = 'branch'", (item,)
+            ).fetchone()
+            is not None
+        )
+
+    def newest_branch(self, item: int) -> str:
+        found = self.db.execute(
+            "SELECT other FROM links WHERE item = ? AND via = 'branch'"
+            " ORDER BY created DESC",
+            (item,),
+        ).fetchone()
+        return found[0] if found else ""
+
+    def ticket_of_branch(self, project: str, name: str) -> str:
+        """The slug of the project's ticket a branch link names, or ""."""
+        found = self.db.execute(
+            "SELECT i.slug FROM links l JOIN items i ON i.id = l.item WHERE"
+            " l.via = 'branch' AND l.other = ? AND i.project = ? AND i.deleted IS NULL"
+            " ORDER BY l.created DESC",
+            (name, project),
+        ).fetchone()
+        return found[0] if found else ""
+
+    def urls(self, item: int) -> list[sqlite3.Row]:
+        """URLs attached by hand, or a remote's: other and title."""
+        return self.db.execute(
+            "SELECT other, title FROM links WHERE item = ? AND other LIKE 'url:%'"
+            " AND via IN ('url', 'remote') ORDER BY via = 'remote', created",
+            (item,),
+        ).fetchall()
+
+    def remove_url(self, item: int, url: str) -> bool:
+        """Drops a hand-attached URL; whether there was one."""
+        with self.store.atomic():
+            return bool(
+                self.db.execute(
+                    "DELETE FROM links WHERE item = ? AND other = ? AND via = 'url'",
+                    (item, url),
+                ).rowcount
+            )
+
+
+class ThreadStore(Table):
+    def get(self, id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM threads WHERE id = ?", (id,)).fetchone()
+
+    def code_thread(self, repo: str, ref: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM threads WHERE kind = 'code' AND repo = ? AND ref = ?",
+            (repo, ref),
+        ).fetchone()
+
+    def code_message(self, repo: str, ref: str) -> sqlite3.Row | None:
+        """A reply in a code thread by its ref, with its thread's item."""
+        return self.db.execute(
+            "SELECT m.*, t.item AS item FROM messages m"
+            " JOIN threads t ON t.id = m.thread"
+            " WHERE t.kind = 'code' AND t.repo = ? AND m.ref = ?",
+            (repo, ref),
+        ).fetchone()
+
+    def update_code(
+        self, thread: int, record: str, question: str, status: str, anchor: str
+    ) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE threads SET record = ?, question = ?, status = ?, anchor = ?"
+                " WHERE id = ?",
+                (record, question, status, anchor, thread),
+            )
+
+    def update_reply(self, message: int, record: str, text: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE messages SET record = ?, text = ? WHERE id = ?",
+                (record, text, message),
+            )
+
+    def add_reply(
+        self, thread: int, author: str, text: str, at: str, ref: str, record: str
+    ) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO messages (thread, author, text, at, ref, record)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (thread, author, text, at, ref, record),
+            )
+
+    def add_code(
+        self,
+        item: int | None,
+        repo: str,
+        ref: str,
+        record: str,
+        anchor: str,
+        question: str,
+        status: str,
+        created: str,
+    ) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO threads (kind, item, repo, ref, record, anchor, question,"
+                " status, created) VALUES ('code', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (item, repo, ref, record, anchor, question, status, created),
+            )
+
+    def adopt_code(self, item: int, repo: str, branch: str) -> None:
+        """Item-less code threads of a branch join the item."""
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE threads SET item = ? WHERE kind = 'code' AND repo = ? AND"
+                " item IS NULL AND json_extract(anchor, '$.branch') = ?",
+                (item, repo, branch),
+            )
+
+    def prune_code(self, repo: str, ref: str) -> None:
+        """Retires the code threads and replies of a ref, freeing the ref."""
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE threads SET status = 'pruned', ref = ref || '~' || id"
+                " WHERE kind = 'code' AND repo = ? AND ref = ?",
+                (repo, ref),
+            )
+            self.db.execute(
+                "UPDATE messages SET ref = ref || '~' || id WHERE ref = ? AND thread"
+                " IN (SELECT id FROM threads WHERE kind = 'code' AND repo = ?)",
+                (ref, repo),
+            )
+
+    def live_code(self, repo: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT id, record FROM threads WHERE kind = 'code' AND repo = ? AND"
+            " status != 'pruned' ORDER BY created, id",
+            (repo,),
+        ).fetchall()
+
+    def records(self, thread: int) -> list[sqlite3.Row]:
+        """The records of a thread's replies, in order."""
+        return self.db.execute(
+            "SELECT record FROM messages WHERE thread = ? AND record IS NOT NULL"
+            " ORDER BY at, id",
+            (thread,),
+        ).fetchall()
+
+    def code_listing(self, repo: str | None, status: str | None) -> list[sqlite3.Row]:
+        query = "SELECT * FROM threads WHERE kind = 'code' AND status != 'pruned'"
+        args: list[str] = []
+        if repo:
+            query += " AND repo = ?"
+            args.append(repo)
+        if status:
+            query += " AND status = ?"
+            args.append(status)
+        return self.db.execute(query + " ORDER BY created, id", args).fetchall()
+
+    def code_repos(self, ref: str) -> set[str]:
+        """The repositories with a code thread or reply of this ref."""
+        return {
+            r[0]
+            for r in self.db.execute(
+                "SELECT t.repo FROM threads t WHERE t.kind = 'code' AND t.ref = ?"
+                " UNION SELECT t.repo FROM messages m JOIN threads t ON t.id = m.thread"
+                " WHERE t.kind = 'code' AND m.ref = ?",
+                (ref, ref),
+            )
+        }
+
+    def open(self, kind: str, item: int, question: str, created: str) -> int:
+        with self.store.atomic():
+            cursor = self.db.execute(
+                "INSERT INTO threads (kind, item, question, status, created)"
+                " VALUES (?, ?, ?, 'open', ?)",
+                (kind, item, question, created),
+            )
+        return cursor.lastrowid or 0
+
+    def set_ref(self, thread: int, ref: str) -> None:
+        with self.store.atomic():
+            self.db.execute("UPDATE threads SET ref = ? WHERE id = ?", (ref, thread))
+
+    def add_message(self, thread: int, author: str, text: str, at: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO messages (thread, author, text, at) VALUES (?, ?, ?, ?)",
+                (thread, author, text, at),
+            )
+
+    def by_ref(self, kind: str, ref: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM threads WHERE kind = ? AND ref = ?", (kind, ref)
+        ).fetchone()
+
+    def open_of(self, kind: str, item: int | None = None) -> list[sqlite3.Row]:
+        """Open threads of the kind, of the item if given, oldest first."""
+        query = "SELECT * FROM threads WHERE kind = ? AND status = 'open'"
+        args: list[Any] = [kind]
+        if item is not None:
+            query += " AND item = ?"
+            args.append(item)
+        return self.db.execute(query + " ORDER BY id", args).fetchall()
+
+    def messages(self, thread: int) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM messages WHERE thread = ? ORDER BY at, id", (thread,)
+        ).fetchall()
+
+    def newest_code_replies(self) -> list[sqlite3.Row]:
+        """Each open code thread's newest message: item, author, time, its
+        record and the thread's."""
+        return self.db.execute(
+            "SELECT t.item, m.author, m.at, m.record, t.record FROM threads t"
+            " JOIN messages m ON m.thread = t.id"
+            " WHERE t.kind = 'code' AND t.status = 'open' AND t.item IS NOT NULL"
+            " AND m.id = ("
+            "  SELECT n.id FROM messages n WHERE n.thread = t.id"
+            "  ORDER BY n.at DESC, n.id DESC LIMIT 1)"
+        ).fetchall()
+
+
+class SessionStore(Table):
+    def live_of(self, agent: str) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM sessions WHERE agent = ? AND status != 'ended'", (agent,)
+        ).fetchall()
+
+    def get(self, id: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM sessions WHERE id = ?", (id,)).fetchone()
+
+    def every(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM sessions").fetchall()
+
+    def touch(self, id: str, status: str, active: str | None, doing: str) -> None:
+        """A seen session's status; its last_active and doing when given."""
+        sets, args = ["status = ?"], [status]
+        if active is not None:
+            sets.append("last_active = ?")
+            args.append(active)
+        if doing:
+            sets.append("doing = ?")
+            args.append(doing)
+        with self.store.atomic():
+            self.db.execute(
+                f"UPDATE sessions SET {', '.join(sets)} WHERE id = ?", (*args, id)
+            )
+
+    def save(
+        self,
+        id: str,
+        harness: str,
+        agent: str,
+        codex_home: str,
+        thread: str,
+        transcript: str,
+        pid: int | None,
+        cwd: str,
+        branch: str,
+        item: int | None,
+        pane: str,
+        status: str,
+        doing: str,
+        at: str,
+    ) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO sessions (id, harness, agent, codex_home, thread,"
+                " transcript, pid, cwd, branch, item, pane, status, doing, started,"
+                " last_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(id) DO UPDATE SET agent = excluded.agent,"
+                " codex_home = excluded.codex_home, thread = excluded.thread,"
+                " transcript = CASE WHEN excluded.transcript != ''"
+                " THEN excluded.transcript ELSE transcript END,"
+                " pid = coalesce(excluded.pid, pid), cwd = excluded.cwd,"
+                " branch = excluded.branch, item = excluded.item,"
+                " pane = excluded.pane, status = excluded.status,"
+                " doing = CASE WHEN excluded.doing != '' THEN excluded.doing"
+                " ELSE doing END,"
+                " last_active = CASE WHEN excluded.status = 'working'"
+                " THEN excluded.last_active ELSE last_active END",
+                (
+                    id,
+                    harness,
+                    agent,
+                    codex_home,
+                    thread,
+                    transcript,
+                    pid,
+                    cwd,
+                    branch,
+                    item,
+                    pane,
+                    status,
+                    doing,
+                    at,
+                    at,
+                ),
+            )
+
+    def set_status(self, id: str, status: str) -> None:
+        with self.store.atomic():
+            self.db.execute("UPDATE sessions SET status = ? WHERE id = ?", (status, id))
+
+    def looked(self, id: str, event: int) -> None:
+        """The session has looked at every event up to this id."""
+        with self.store.atomic():
+            self.db.execute(
+                "UPDATE sessions SET last_event = ? WHERE id = ?", (event, id)
+            )
+
+    def claim(self, project: str, slug: str, session: str, at: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO claims (project, slug, session, at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (project, slug) DO UPDATE"
+                " SET session = excluded.session, at = excluded.at",
+                (project, slug, session, at),
+            )
+
+    def unclaim(self, session: str, project: str = "", slug: str = "") -> int:
+        """Lets go of the session's claims, one ticket's or all; how many."""
+        query = "DELETE FROM claims WHERE session = ?"
+        args: list[str] = [session]
+        if slug:
+            query += " AND slug = ?"
+            args.append(slug)
+        if project:
+            query += " AND project = ?"
+            args.append(project)
+        with self.store.atomic():
+            return self.db.execute(query, args).rowcount
+
+    def holder(self, project: str, slug: str) -> str:
+        found = self.db.execute(
+            "SELECT session FROM claims WHERE project = ? AND slug = ?",
+            (project, slug),
+        ).fetchone()
+        return found[0] if found else ""
+
+    def held_by_others(self, session: str, agent: str, since: str) -> list[sqlite3.Row]:
+        """Claims of the agent's other live sessions active since: held_project,
+        held_slug and the session's columns."""
+        return self.db.execute(
+            "SELECT c.project AS held_project, c.slug AS held_slug, s.*"
+            " FROM claims c JOIN sessions s ON s.id = c.session"
+            " WHERE c.session != ? AND s.agent = ? AND s.status != 'ended'"
+            " AND s.last_active >= ?",
+            (session, agent, since),
+        ).fetchall()
+
+    def working_under(self, item: int) -> list[sqlite3.Row]:
+        """Status of the unended sessions on the item or a ticket under it."""
+        return self.db.execute(
+            "SELECT s.status FROM sessions s JOIN items i ON i.id = s.item"
+            " WHERE s.status != 'ended' AND (i.id = ? OR i.parent = ?)",
+            (item, item),
+        ).fetchall()
+
+
+class SyncStore(Table):
+    def states(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM sync_state ORDER BY connector").fetchall()
+
+    def record_ok(self, connector: str, cursor: str | None, at: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO sync_state (connector, cursor, last_ok, last_error)"
+                " VALUES (?, ?, ?, NULL) ON CONFLICT(connector) DO UPDATE SET"
+                " cursor = excluded.cursor, last_ok = excluded.last_ok,"
+                " last_error = NULL",
+                (connector, cursor, at),
+            )
+
+    def record_error(self, connector: str, error: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO sync_state (connector, last_error) VALUES (?, ?)"
+                " ON CONFLICT(connector) DO UPDATE SET last_error = excluded.last_error",
+                (connector, error),
+            )
+
+    def meta(self, key: str, default: str = "") -> str:
+        found = self.db.execute(
+            "SELECT value FROM meta WHERE key = ?", (key,)
+        ).fetchone()
+        return found[0] if found else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+
+class ReviewerStore(Table):
+    """Dashgpt's reviewer tables, with its names and shapes; each is made on
+    first write."""
+
+    LEDGER_TABLES = (
+        "reviewer_rotation_cache",
+        "reviewer_buddy",
+        "reviewer_unavailable",
+    )
+
+    def has_table(self, name: str) -> bool:
+        return bool(
+            self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+            ).fetchone()
+        )
+
+    def rotation_data(self, source: str) -> str | None:
+        """The cached rotation's JSON for the source channel."""
+        if not self.has_table("reviewer_rotation_cache"):
+            return None
+        row = self.db.execute(
+            "SELECT data FROM reviewer_rotation_cache WHERE source = ?", (source,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_rotation_data(self, source: str, data: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS reviewer_rotation_cache"
+                " (source TEXT PRIMARY KEY, data TEXT NOT NULL)"
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO reviewer_rotation_cache (source, data)"
+                " VALUES (?, ?)",
+                (source, data),
+            )
+
+    def buddy(self, source_url: str) -> str | None:
+        if not self.has_table("reviewer_buddy"):
+            return None
+        row = self.db.execute(
+            "SELECT username FROM reviewer_buddy WHERE source_url = ?", (source_url,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_buddy(self, source_url: str, username: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS reviewer_buddy"
+                " (source_url TEXT PRIMARY KEY, username TEXT NOT NULL)"
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO reviewer_buddy (source_url, username)"
+                " VALUES (?, ?)",
+                (source_url, username),
+            )
+
+    def unavailable(self) -> frozenset[str]:
+        if not self.has_table("reviewer_unavailable"):
+            return frozenset()
+        return frozenset(
+            r[0] for r in self.db.execute("SELECT username FROM reviewer_unavailable")
+        )
+
+    def mark_unavailable(self, username: str, reason: str = "") -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS reviewer_unavailable"
+                " (username TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '')"
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO reviewer_unavailable (username, reason)"
+                " VALUES (?, ?)",
+                (username, reason),
+            )
+
+    def clear_unavailable(self, username: str) -> None:
+        with self.store.atomic():
+            if self.has_table("reviewer_unavailable"):
+                self.db.execute(
+                    "DELETE FROM reviewer_unavailable WHERE username = ?", (username,)
+                )
+
+    def import_ledger(self, ledger: Ledger) -> dict[str, int]:
+        """Copies dashgpt's reviewer tables as they are; rows added, per table."""
+        added: dict[str, int] = {}
+        present = ledger.tables()
+        with self.store.atomic():
+            for table in self.LEDGER_TABLES:
+                if table not in present:
+                    continue
+                columns = ledger.columns(table)
+                self.db.execute(
+                    f"CREATE TABLE IF NOT EXISTS {table} ("
+                    + ", ".join(
+                        f"{c} TEXT PRIMARY KEY" if i == 0 else f"{c} TEXT"
+                        for i, c in enumerate(columns)
+                    )
+                    + ")"
+                )
+                for r in ledger.rows(table):
+                    cursor = self.db.execute(
+                        f"INSERT OR IGNORE INTO {table} ({', '.join(columns)}) VALUES"
+                        f" ({', '.join('?' * len(columns))})",
+                        tuple(r),
+                    )
+                    added[table] = added.get(table, 0) + cursor.rowcount
+        return added
+
+
+class Ledger:
+    """Dashgpt's own database, only read."""
+
+    def __init__(self, path: Path) -> None:
+        if not path.exists():
+            raise TrackError(f"{path}: no dashgpt database")
+        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        self.db.row_factory = sqlite3.Row
+
+    def close(self) -> None:
+        self.db.close()
+
+    def tables(self) -> set[str]:
+        return {
+            r[0]
+            for r in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+
+    def columns(self, table: str) -> list[str]:
+        return [r[1] for r in self.db.execute(f"PRAGMA table_info({table})")]
+
+    def rows(self, table: str) -> list[sqlite3.Row]:
+        return self.db.execute(f"SELECT * FROM {table}").fetchall()
+
+    def tracked_items(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM tracked_items ORDER BY key").fetchall()
+
+    def history_items(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM history_items ORDER BY created_at, id"
+        ).fetchall()
+
+    def actions(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM actions ORDER BY id").fetchall()

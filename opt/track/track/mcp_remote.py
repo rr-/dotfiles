@@ -176,10 +176,7 @@ def register(server: FastMCP, store: Store) -> None:
                 "actor": e["actor"],
                 **json.loads(e["payload"]),
             }
-            for e in store.db.execute(
-                "SELECT * FROM events WHERE item = ? ORDER BY id DESC LIMIT 30",
-                (row["id"],),
-            )
+            for e in store.events.latest(row["id"], 30)
         ]
         return data
 

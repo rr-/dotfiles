@@ -38,14 +38,9 @@ def ticket_for_branch(store: Store, project: str, name: str) -> str:
     that opens with the branch name ("pr/stg-ecl: ...")."""
     if not name:
         return ""
-    linked = store.db.execute(
-        "SELECT i.slug FROM links l JOIN items i ON i.id = l.item WHERE"
-        " l.via = 'branch' AND l.other = ? AND i.project = ? AND i.deleted IS NULL"
-        " ORDER BY l.created DESC",
-        (name, project),
-    ).fetchone()
+    linked = store.links.ticket_of_branch(project, name)
     if linked:
-        return linked[0]
+        return linked
     rows = store.ticket_rows(project)
     tail = name.rsplit("/", 1)[-1]
     for wanted in (name, tail):

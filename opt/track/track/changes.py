@@ -438,11 +438,7 @@ def to_project(store: Store, row: sqlite3.Row, target: sqlite3.Row) -> str:
     moving = [row]
     at = 0
     while at < len(moving):
-        moving += store.db.execute(
-            "SELECT * FROM items WHERE parent = ? AND kind = 'ticket'"
-            " AND deleted IS NULL",
-            (moving[at]["id"],),
-        ).fetchall()
+        moving += store.items.child_tickets(moving[at]["id"])
         at += 1
     taken = {
         r["slug"]
@@ -453,21 +449,11 @@ def to_project(store: Store, row: sqlite3.Row, target: sqlite3.Row) -> str:
         raise TrackError(f"{new} has {', '.join(sorted(taken))} already; rename first")
     parent = target["id"]
     with store.atomic():
-        last = store.db.execute(
-            "SELECT MAX(pos) FROM items WHERE parent = ? AND deleted IS NULL",
-            (parent,),
-        ).fetchone()[0]
-        store.db.execute(
-            "UPDATE items SET parent = ?, pos = ? WHERE id = ?",
-            (parent, (last if last is not None else -1) + 1, row["id"]),
-        )
+        store.items.move(row["id"], parent)
         for item in moving:
-            store.db.execute(
-                "UPDATE items SET project = ? WHERE id = ?", (new, item["id"])
-            )
-            store.db.execute(
-                "UPDATE links SET other = ? WHERE other = ?",
-                (f"local:{new}/{item['slug']}", f"local:{old}/{item['slug']}"),
+            store.items.set_project(item["id"], new)
+            store.links.retarget(
+                f"local:{old}/{item['slug']}", f"local:{new}/{item['slug']}"
             )
             store.event(item["id"], "move", {"from": old, "to": new})
         place = new if target["kind"] == "project" else f"{new}/{target['slug']}"
@@ -847,7 +833,7 @@ def handoff(
             extra["thread"] = said
             said = f"asked {said}"
         if branch.strip():
-            store.link(item, branch.strip(), "branch")
+            store.links.add(item, branch.strip(), "branch")
         store.append_note(plan.name, ticket, "handoff", text, "handoff", extra)
         store.commit(f"{plan.name}: {ticket} handoff, next {next}")
     return f"{ticket}: handed off, next {next}" + (f" ({said})" if said else "")

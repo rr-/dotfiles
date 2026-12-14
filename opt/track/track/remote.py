@@ -22,6 +22,7 @@ fields changed in a resurface event.
 from __future__ import annotations
 
 import datetime
+import functools
 import json
 import re
 import sqlite3
@@ -79,7 +80,15 @@ def is_remote(row: sqlite3.Row) -> bool:
 
 
 def remote_of(row: sqlite3.Row) -> dict[str, Any]:
-    return json.loads(row["remote"] or "{}")
+    # A shallow copy, so a caller's change never reaches the cached parse.
+    return dict(parsed(row["remote"] or "{}"))
+
+
+@functools.lru_cache(maxsize=8192)
+def parsed(text: str) -> dict[str, Any]:
+    """An item's remote JSON, parsed once: one look at the view reads the
+    same rows tens of thousands of times."""
+    return json.loads(text)
 
 
 def fingerprint(kind: str, remote: dict[str, Any]) -> dict[str, Any]:
@@ -94,23 +103,11 @@ def label(row: sqlite3.Row) -> str:
 
 
 def rows(store: Store, identity: str | None = None) -> list[sqlite3.Row]:
-    query = (
-        "SELECT * FROM items WHERE kind IN ('ticket', 'mr') AND source != 'local'"
-        " AND deleted IS NULL"
-    )
-    args: tuple[str, ...] = ()
-    if identity:
-        query += " AND identity = ?"
-        args = (identity,)
-    return store.db.execute(query + " ORDER BY id", args).fetchall()
+    return store.items.remote(identity)
 
 
 def by_key(store: Store, source: str, ext_key: str) -> sqlite3.Row | None:
-    return store.db.execute(
-        "SELECT * FROM items WHERE source = ? AND ext_key = ? AND deleted IS NULL"
-        " AND kind IN ('ticket', 'mr')",
-        (source, ext_key),
-    ).fetchone()
+    return store.items.by_key(source, ext_key)
 
 
 def clean_url(url: str) -> str:
@@ -123,29 +120,23 @@ def find(store: Store, key: str, source: str = "") -> sqlite3.Row | None:
     dashgpt's mr:PROJECT:IID, or its URL. source, a connector's name (a
     row's @project), picks among items two connectors both have."""
     key = key.strip()
-    base = (
-        "SELECT * FROM items WHERE kind IN ('ticket', 'mr') AND source != 'local'"
-        " AND deleted IS NULL AND "
-    )
     if source:
-        found = store.db.execute(
-            base + "source = ? AND ext_key = ?", (source.lstrip("@"), key)
-        ).fetchone()
+        found = store.items.remote_by_key(source.lstrip("@"), key)
         if found is not None:
             return found
-    for clause, value in (
-        ("ext_key = ?", key),
-        ("json_extract(remote, '$.ref') = ?", key),
-        ("json_extract(remote, '$.legacy') = ?", key),
-        ("rtrim(json_extract(remote, '$.url'), '/') = ?", clean_url(key)),
+    for match, value in (
+        ("key", key),
+        ("ref", key),
+        ("legacy", key),
+        ("url", clean_url(key)),
     ):
-        found = store.db.execute(base + clause, (value,)).fetchall()
+        found = store.items.remote_matching(match, value)
         if len(found) == 1:
             return found[0]
         if len(found) > 1:
             raise TrackError(f"{key} names {len(found)} items; give the full key")
     if key[:1] in "!#" and key[1:].isdigit():
-        found = store.db.execute(base + "ext_key LIKE ?", (f"%{key}",)).fetchall()
+        found = store.items.remote_matching("key_ending", key)
         if len(found) == 1:
             return found[0]
         if len(found) > 1:
@@ -183,26 +174,18 @@ def write(
         row = by_key(store, connector.name, found.ext_key)
         what = "same"
         if row is None:
-            cursor = store.db.execute(
-                "INSERT INTO items (identity, kind, source, ext_key, project, slug,"
-                " title, state, remote, synced_at, created, updated) VALUES"
-                " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    connector.identity,
-                    found.kind,
-                    connector.name,
-                    found.ext_key,
-                    project_of(connector.name),
-                    found.ext_key,
-                    found.title,
-                    found.state,
-                    json.dumps(remote, ensure_ascii=False),
-                    at,
-                    at,
-                    at,
-                ),
+            item = store.items.add_remote(
+                connector.identity,
+                found.kind,
+                connector.name,
+                found.ext_key,
+                project_of(connector.name),
+                found.title,
+                found.state,
+                json.dumps(remote, ensure_ascii=False),
+                at,
+                at,
             )
-            item = cursor.lastrowid or 0
             store.event(
                 item, "discover", {"state": found.state, "title": found.title}, at=at
             )
@@ -219,20 +202,14 @@ def write(
                 changed["state"] = [row["state"], found.state]
             if row["title"] != found.title:
                 changed["title"] = [row["title"], found.title]
-            store.db.execute(
-                "UPDATE items SET title = ?, state = ?, remote = ?, synced_at = ?,"
-                " identity = ?"
-                + (", updated = ?" if changed else "")
-                + " WHERE id = ?",
-                (
-                    found.title,
-                    found.state,
-                    json.dumps(remote, ensure_ascii=False),
-                    at,
-                    connector.identity,
-                    *((at,) if changed else ()),
-                    item,
-                ),
+            store.items.set_remote(
+                item,
+                found.title,
+                found.state,
+                json.dumps(remote, ensure_ascii=False),
+                at,
+                connector.identity,
+                bool(changed),
             )
             if changed:
                 store.event(item, "observe", {"changed": changed}, at=at)
@@ -324,10 +301,7 @@ def relink(
     store: Store, cfg: Config, item: int, connector: Connector, found: RemoteItem
 ) -> None:
     """Replaces what sync linked for an item; hand links stay."""
-    store.db.execute(
-        f"DELETE FROM links WHERE item = ? AND via IN ({','.join('?' * len(AUTO_VIA))})",
-        (item, *AUTO_VIA),
-    )
+    store.links.clear_via(item, AUTO_VIA)
     targets: list[tuple[str, str]] = []
     for link in found.links:
         if link.startswith(("http://", "https://")):
@@ -345,9 +319,9 @@ def relink(
             if branch:
                 project, _, slug = full.partition("/")
                 # The local ticket then knows its branch: track review finds it.
-                store.link(store.item_id(project, slug), branch, "branch")
+                store.links.add(store.item_id(project, slug), branch, "branch")
     for other, via in targets:
-        store.link(item, other, via)
+        store.links.add(item, other, via)
 
 
 # Links
@@ -379,19 +353,19 @@ class Graph:
 
 
 def graph(store: Store) -> Graph:
+    return store.memo("graph", lambda: find_graph(store))
+
+
+def find_graph(store: Store) -> Graph:
     index: dict[str, int] = {}
-    for row in store.db.execute(
-        "SELECT * FROM items WHERE deleted IS NULL AND kind IN ('ticket', 'mr')"
-    ):
+    for row in store.items.remote_rows():
         for ref in refs(row):
             index.setdefault(ref, row["id"])
     pairs: dict[int, set[int]] = {}
     unlinked: set[tuple[int, int]] = set()
     found: list[tuple[int, int]] = []
     manual: set[frozenset[int]] = set()
-    for link in store.db.execute(
-        "SELECT item, other, via FROM links WHERE via != 'branch'"
-    ):
+    for link in store.links.between():
         other = index.get(link["other"])
         if other is None or other == link["item"]:
             continue
@@ -422,13 +396,8 @@ def link(store: Store, a: str, b: str) -> str:
         if one["id"] == two["id"]:
             raise TrackError("an item links to others, not itself")
         mine, theirs = refs(one), refs(two)
-        store.db.execute(
-            "DELETE FROM links WHERE via = 'unlinked' AND ((item = ? AND other IN"
-            f" ({','.join('?' * len(theirs))})) OR (item = ? AND other IN"
-            f" ({','.join('?' * len(mine))})))",
-            (one["id"], *theirs, two["id"], *mine),
-        )
-        store.link(one["id"], theirs[0], "manual")
+        store.links.drop_between("unlinked", one["id"], theirs, two["id"], mine)
+        store.links.add(one["id"], theirs[0], "manual")
         store.event(one["id"], "link", {"with": theirs[0]})
     return f"linked {a} and {b}"
 
@@ -442,13 +411,8 @@ def unlink(store: Store, a: str, b: str) -> str:
     with store.atomic():
         one, two = resolve_item(store, a), resolve_item(store, b)
         mine, theirs = refs(one), refs(two)
-        store.db.execute(
-            "DELETE FROM links WHERE via = 'manual' AND ((item = ? AND other IN"
-            f" ({','.join('?' * len(theirs))})) OR (item = ? AND other IN"
-            f" ({','.join('?' * len(mine))})))",
-            (one["id"], *theirs, two["id"], *mine),
-        )
-        store.link(one["id"], theirs[0], "unlinked")
+        store.links.drop_between("manual", one["id"], theirs, two["id"], mine)
+        store.links.add(one["id"], theirs[0], "unlinked")
         store.event(one["id"], "unlink", {"with": theirs[0]})
     return f"unlinked {a} and {b}"
 
@@ -458,11 +422,7 @@ def unlink(store: Store, a: str, b: str) -> str:
 
 def burial(store: Store, item: int) -> dict[str, Any] | None:
     """The bury event that hides the item, or None when it shows."""
-    found = store.db.execute(
-        "SELECT id, kind, payload FROM events WHERE item = ? AND kind IN"
-        " ('bury', 'unbury', 'resurface') ORDER BY id DESC LIMIT 1",
-        (item,),
-    ).fetchone()
+    found = store.events.last_burial(item)
     if found is None or found["kind"] != "bury":
         return None
     return {**json.loads(found["payload"]), "event": found["id"]}
@@ -470,15 +430,11 @@ def burial(store: Store, item: int) -> dict[str, Any] | None:
 
 def buried(store: Store) -> set[int]:
     """Every item a bury event hides, in one query."""
-    return {
-        r["item"]
-        for r in store.db.execute(
-            "SELECT e.item, e.kind FROM events e JOIN (SELECT item, max(id) AS id"
-            " FROM events WHERE kind IN ('bury', 'unbury', 'resurface')"
-            " GROUP BY item) last ON e.id = last.id"
-        )
-        if r["kind"] == "bury"
-    }
+    return store.memo("buried", lambda: find_buried(store))
+
+
+def find_buried(store: Store) -> set[int]:
+    return {r["item"] for r in store.events.last_burials() if r["kind"] == "bury"}
 
 
 def name_of(row: sqlite3.Row) -> str:
@@ -523,19 +479,13 @@ def unbury(store: Store, key: str) -> str:
 
 def history(store: Store, items: Iterable[int] | None = None) -> dict[int, list[dict]]:
     """The events the ball reads, per item, oldest first."""
-    query = (
-        f"SELECT id, item, kind, at, actor, payload FROM events WHERE kind IN"
-        f" ({','.join('?' * len(HISTORY))})"
-    )
-    args: list[Any] = list(HISTORY)
+    wanted = None
     if items is not None:
         wanted = list(items)
         if not wanted:
             return {}
-        query += f" AND item IN ({','.join('?' * len(wanted))})"
-        args += wanted
     out: dict[int, list[dict]] = {}
-    for e in store.db.execute(query + " ORDER BY at, id", args):
+    for e in store.events.history(HISTORY, wanted):
         entry = {"id": e["id"], "kind": e["kind"], "at": e["at"], "actor": e["actor"]}
         entry.update(json.loads(e["payload"]))
         out.setdefault(e["item"], []).append(entry)
@@ -667,10 +617,7 @@ def landed(  # type: ignore[no-untyped-def]
 
     links = graph(store)
     moved = []
-    for row in store.db.execute(
-        "SELECT * FROM items WHERE source = 'local' AND kind = 'ticket'"
-        " AND state IN ('user', 'agent', 'other') AND deleted IS NULL"
-    ).fetchall():
+    for row in store.items.ongoing_local():
         mrs = [
             found
             for other in links.of(row["id"])
@@ -681,13 +628,7 @@ def landed(  # type: ignore[no-untyped-def]
         states = {mr["state"] for mr in mrs}
         if "merged" not in states or {"open", "draft"} & states:
             continue
-        branches = [
-            r["other"]
-            for r in store.db.execute(
-                "SELECT other FROM links WHERE item = ? AND via = 'branch'",
-                (row["id"],),
-            )
-        ]
+        branches = store.links.branches(row["id"])
         targets = {
             str(remote_of(mr).get("target_branch") or "main")
             for mr in mrs

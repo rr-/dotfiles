@@ -70,14 +70,7 @@ def of(
     out: list[Link] = []
     if rem.is_remote(row) and (url := rem.remote_of(row).get("url")):
         out.append(Link(url, name_of(row), OWN, live_of(row), item))
-    family = [item] + [
-        r["id"]
-        for r in store.db.execute(
-            "SELECT id FROM items WHERE parent = ? AND deleted IS NULL"
-            " AND kind = 'ticket'",
-            (item,),
-        )
-    ]
+    family = [item] + [r["id"] for r in store.items.child_tickets(item)]
     near = [store.item(o) for i in family for o in sorted(graph.of(i))]
     near = [r for r in near if r is not None and r["deleted"] is None]
     children = [r for r in near if r["kind"] == "mr" and r["id"] != item]
@@ -115,14 +108,7 @@ def of(
 
 def bare(store: Store, item: int) -> list[Link]:
     """URLs on the item's own links: attached by hand, or a remote's."""
-    return [
-        Link(r["other"][4:], r["title"], ATTACHED)
-        for r in store.db.execute(
-            "SELECT other, title FROM links WHERE item = ? AND other LIKE 'url:%'"
-            " AND via IN ('url', 'remote') ORDER BY via = 'remote', created",
-            (item,),
-        )
-    ]
+    return [Link(r["other"][4:], r["title"], ATTACHED) for r in store.links.urls(item)]
 
 
 def main(links: list[Link]) -> Link | None:
@@ -148,7 +134,7 @@ def attach(store: Store, key: str, url: str, title: str = "") -> str:
         return rem.link(store, key, url)
     with store.atomic():
         row = rem.resolve_item(store, key)
-        store.link(
+        store.links.add(
             row["id"], f"url:{rem.clean_url(url)}", "url", " ".join(title.split())
         )
         store.event(row["id"], "link", {"with": url, "title": title})
@@ -158,11 +144,7 @@ def attach(store: Store, key: str, url: str, title: str = "") -> str:
 def detach(store: Store, key: str, url: str) -> str:
     with store.atomic():
         row = rem.resolve_item(store, key)
-        gone = store.db.execute(
-            "DELETE FROM links WHERE item = ? AND other = ? AND via = 'url'",
-            (row["id"], f"url:{rem.clean_url(url)}"),
-        ).rowcount
-        if not gone:
+        if not store.links.remove_url(row["id"], f"url:{rem.clean_url(url)}"):
             raise TrackError(f"{key} has no link to {url}")
         store.event(row["id"], "unlink", {"with": url})
     return f"unlinked {key} and {url}"

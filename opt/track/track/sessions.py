@@ -272,7 +272,7 @@ def item_of(store: Store, names: list[str], branch: str) -> int | None:
 
 
 def get(store: Store, id: str) -> sqlite3.Row | None:
-    return store.db.execute("SELECT * FROM sessions WHERE id = ?", (id,)).fetchone()
+    return store.sessions.get(id)
 
 
 def register(
@@ -297,16 +297,7 @@ def register(
     at = now()
     old = get(store, id)
     if old is not None and not full and old["cwd"] == cwd:
-        sets, args = ["status = ?"], [status]
-        if status == "working":
-            sets.append("last_active = ?")
-            args.append(at)
-        if doing:
-            sets.append("doing = ?")
-            args.append(doing)
-        store.db.execute(
-            f"UPDATE sessions SET {', '.join(sets)} WHERE id = ?", (*args, id)
-        )
+        store.sessions.touch(id, status, at if status == "working" else None, doing)
         return get(store, id)
     harness = old["harness"] if old is not None else harness_of(payload, env)
     agent = env.get("TRACK_AGENT") or AGENTS[harness]
@@ -326,53 +317,36 @@ def register(
     elif pid is None:
         pid = harness_pid(harness)
     transcript = str(payload.get("transcript_path") or "")
-    with store.atomic():
-        store.db.execute(
-            "INSERT INTO sessions (id, harness, agent, codex_home, thread,"
-            " transcript, pid, cwd, branch, item, pane, status, doing, started,"
-            " last_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET agent = excluded.agent,"
-            " codex_home = excluded.codex_home, thread = excluded.thread,"
-            " transcript = CASE WHEN excluded.transcript != ''"
-            " THEN excluded.transcript ELSE transcript END,"
-            " pid = coalesce(excluded.pid, pid), cwd = excluded.cwd,"
-            " branch = excluded.branch, item = excluded.item,"
-            " pane = excluded.pane, status = excluded.status,"
-            " doing = CASE WHEN excluded.doing != '' THEN excluded.doing ELSE doing END,"
-            " last_active = CASE WHEN excluded.status = 'working'"
-            " THEN excluded.last_active ELSE last_active END",
-            (
-                id,
-                harness,
-                agent,
-                codex_home,
-                thread,
-                transcript,
-                pid,
-                cwd,
-                branch,
-                item,
-                env.get("TMUX_PANE", ""),
-                status,
-                doing,
-                at,
-                at,
-            ),
-        )
+    store.sessions.save(
+        id,
+        harness,
+        agent,
+        codex_home,
+        thread,
+        transcript,
+        pid,
+        cwd,
+        branch,
+        item,
+        env.get("TMUX_PANE", ""),
+        status,
+        doing,
+        at,
+    )
     return get(store, id)
 
 
 def set_status(store: Store, id: str, status: str) -> None:
-    store.db.execute("UPDATE sessions SET status = ? WHERE id = ?", (status, id))
+    store.sessions.set_status(id, status)
 
 
 def looked(store: Store, id: str, event: int) -> None:
     """The session has looked at every event up to this id."""
-    store.db.execute("UPDATE sessions SET last_event = ? WHERE id = ?", (event, id))
+    store.sessions.looked(id, event)
 
 
 def newest(store: Store) -> int:
-    return store.db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
+    return store.events.newest()
 
 
 def alive(row: sqlite3.Row, at: float | None = None) -> bool:
@@ -444,15 +418,7 @@ def owned(store: Store, agent: str, names: list[str]) -> list[str]:
     """Rule 2: the projects among names whose owner is the agent."""
     if not agent or not names:
         return []
-    marks = ", ".join("?" * len(names))
-    return [
-        r[0]
-        for r in store.db.execute(
-            "SELECT slug FROM items WHERE kind = 'project' AND deleted IS NULL"
-            f" AND owner = ? AND slug IN ({marks}) ORDER BY slug",
-            (agent, *names),
-        )
-    ]
+    return store.items.owned_projects(agent, names)
 
 
 def elsewhere(store: Store, agent: str, name: str) -> bool:
@@ -518,35 +484,18 @@ def take(store: Store, session: str, project: str, slug: str) -> None:
     """The session holds the ticket from now on: it acted on it."""
     if not session or not project or not slug:
         return
-    store.db.execute(
-        "INSERT INTO claims (project, slug, session, at) VALUES (?, ?, ?, ?)"
-        " ON CONFLICT (project, slug) DO UPDATE"
-        " SET session = excluded.session, at = excluded.at",
-        (project, slug, session, now()),
-    )
+    store.sessions.claim(project, slug, session, now())
 
 
 def release(store: Store, session: str, project: str = "", slug: str = "") -> int:
     """The session stops holding the ticket, or every ticket it holds
     without slug; project "" matches any. Returns how many it let go."""
-    query = "DELETE FROM claims WHERE session = ?"
-    args: list[str] = [session]
-    if slug:
-        query += " AND slug = ?"
-        args.append(slug)
-    if project:
-        query += " AND project = ?"
-        args.append(project)
-    return store.db.execute(query, args).rowcount
+    return store.sessions.unclaim(session, project, slug)
 
 
 def holder(store: Store, project: str, slug: str) -> str:
     """The session that holds the ticket, or "" when none does."""
-    found = store.db.execute(
-        "SELECT session FROM claims WHERE project = ? AND slug = ?",
-        (project, slug),
-    ).fetchone()
-    return found[0] if found else ""
+    return store.sessions.holder(project, slug)
 
 
 def held_elsewhere(store: Store, row: sqlite3.Row) -> frozenset[tuple[str, str]]:
@@ -554,13 +503,9 @@ def held_elsewhere(store: Store, row: sqlite3.Row) -> frozenset[tuple[str, str]]
     import datetime
 
     quiet = datetime.datetime.now() - datetime.timedelta(hours=CLAIM_HOURS)
-    rows = store.db.execute(
-        "SELECT c.project AS held_project, c.slug AS held_slug, s.*"
-        " FROM claims c JOIN sessions s ON s.id = c.session"
-        " WHERE c.session != ? AND s.agent = ? AND s.status != 'ended'"
-        " AND s.last_active >= ?",
-        (row["id"], row["agent"], quiet.isoformat(timespec="microseconds")),
-    ).fetchall()
+    rows = store.sessions.held_by_others(
+        row["id"], row["agent"], quiet.isoformat(timespec="microseconds")
+    )
     return frozenset((r["held_project"], r["held_slug"]) for r in rows if alive(r))
 
 
@@ -607,7 +552,7 @@ def strip(store: Store, at: float | None = None) -> list[Strip]:
 
     at = time.time() if at is None else at
     out = []
-    for row in store.db.execute("SELECT * FROM sessions"):
+    for row in store.sessions.every():
         try:
             then = datetime.datetime.fromisoformat(row["last_active"]).timestamp()
         except ValueError:

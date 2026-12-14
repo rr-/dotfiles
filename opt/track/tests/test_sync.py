@@ -86,7 +86,7 @@ class SyncTests(StoreCase):
         # A key nothing answers to is not asked for again the same day.
         gone = FakeAdapter([], {})
         gone.owns = lambda key: True  # type: ignore[method-assign]
-        self.store.link(rem.need(self.store, "!12")["id"], "key:NOPE-1", "key")
+        self.store.links.add(rem.need(self.store, "!12")["id"], "key:NOPE-1", "key")
         sync.run(self.store, CFG, only="nh-linear", factory=lambda c: gone)
         sync.run(self.store, CFG, only="nh-linear", factory=lambda c: gone)
         self.assertEqual(gone.refreshed.count("NOPE-1"), 1)
@@ -106,7 +106,7 @@ class SyncTests(StoreCase):
             self.assertEqual(sync.run(self.store, CFG), {"sync": "already running"})
         self.assertFalse(sync.running())
         with self.store.atomic():
-            self.store.set_meta("sync_finished", sync.now())
+            self.store.sync.set_meta("sync_finished", sync.now())
         said = sync.kick(self.store, CFG, force=False, spawn=spawned.append)
         self.assertEqual(said["reason"], "synced recently")
         self.assertEqual(
@@ -118,7 +118,7 @@ class SyncTests(StoreCase):
         spawned: list[list[str]] = []
         ten_ago = datetime.datetime.now() - datetime.timedelta(minutes=10)
         with self.store.atomic():
-            self.store.set_meta("sync_finished", ten_ago.isoformat())
+            self.store.sync.set_meta("sync_finished", ten_ago.isoformat())
         said = sync.kick(
             self.store, CFG, force=False, spawn=spawned.append, age=sync.STARTUP_AGE
         )
@@ -176,7 +176,7 @@ class CliTests(StoreCase):
         self.assertIn("linked !12 and ENT-9", text)
         self.assertIn("## Linked", text)
         self.assertIn("buried: hidden until it changes remotely", text)
-        bury = self.store.events(rem.need(self.store, "!12")["id"], ("bury",))
+        bury = self.store.events.of(rem.need(self.store, "!12")["id"], ("bury",))
         self.assertEqual(json.loads(bury[0]["payload"])["reason"], "not now")
 
 

@@ -283,7 +283,7 @@ class TabViewTests(DepthCase):
         """demo/a with a pull request linked by its slug, as sync links it."""
         seed(self.store, "demo", DEEP_PLAN)
         item = self.put(mr(1, source_branch="x"))
-        self.store.link(item, "local:demo/a", "slug")
+        self.store.links.add(item, "local:demo/a", "slug")
 
     def test_a_slug_linked_pull_request_nests_under_its_ticket(self) -> None:
         self.slug_linked()
@@ -302,7 +302,7 @@ class TabViewTests(DepthCase):
 
         self.slug_linked()
         item = self.put(mr(2, source_branch="y", state="merged"))
-        self.store.link(item, "local:demo/old", "slug")
+        self.store.links.add(item, "local:demo/old", "slug")
         opened = self.app()
         self.open_tab(opened, "demo")
         assert opened.view is not None

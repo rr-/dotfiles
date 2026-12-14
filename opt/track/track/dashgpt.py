@@ -33,7 +33,7 @@ from . import paths
 from . import remote as rem
 from .config import Config
 from .model import TrackError
-from .store import Store
+from .store import Ledger, Store, snapshot
 
 DEFAULT = Path.home() / "work/nordhealth/dashgpt/dashgpt.sqlite3"
 MR_URL = re.compile(r"https?://[^/]+/(.+?)/-/merge_requests/(\d+)")
@@ -47,7 +47,6 @@ KINDS = {
     "addressing_started": "addressing_started",
     "addressing_ended": "addressing_ended",
 }
-TABLES = ("reviewer_rotation_cache", "reviewer_buddy", "reviewer_unavailable")
 
 
 def connector_names(cfg: Config, identity: str = "nordhealth") -> dict[str, str]:
@@ -57,20 +56,6 @@ def connector_names(cfg: Config, identity: str = "nordhealth") -> dict[str, str]
         if c.identity == identity and c.kind in found:
             found[c.kind] = c.name
     return found
-
-
-def open_source(path: Path) -> sqlite3.Connection:
-    if not path.exists():
-        raise TrackError(f"{path}: no dashgpt database")
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    return db
-
-
-def tables(db: sqlite3.Connection) -> set[str]:
-    return {
-        r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
 
 
 def mr_remote(key: str, extra: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
@@ -173,25 +158,18 @@ class Import:
             return found["id"]
         source = self.names["gitlab" if kind == "mr" else "linear"]
         at = rem.local_time(seen) or None
-        cursor = self.store.db.execute(
-            "INSERT INTO items (identity, kind, source, ext_key, project, slug, title,"
-            " state, remote, synced_at, created, updated) VALUES"
-            " ('nordhealth', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                kind,
-                source,
-                ext_key,
-                rem.project_of(source),
-                ext_key,
-                title,
-                state,
-                json.dumps(remote, ensure_ascii=False),
-                at,
-                at or self.store.tx_at,
-                at or self.store.tx_at,
-            ),
+        item = self.store.items.add_remote(
+            "nordhealth",
+            kind,
+            source,
+            ext_key,
+            rem.project_of(source),
+            title,
+            state,
+            json.dumps(remote, ensure_ascii=False),
+            at,
+            at or self.store.tx_at,
         )
-        item = cursor.lastrowid or 0
         self.store.event(
             item, "discover", {"imported": "dashgpt"}, at=at, key=f"dashgpt:item:{key}"
         )
@@ -216,7 +194,7 @@ class Import:
                     data.get("last_seen", ""),
                 )
                 if extra.get("ticket_ref"):
-                    self.store.link(item, f"key:{extra['ticket_ref']}", "key")
+                    self.store.links.add(item, f"key:{extra['ticket_ref']}", "key")
             else:
                 status, remote = ticket_remote(extra, bool(data.get("done")))
                 item = self.item(
@@ -315,46 +293,24 @@ class Import:
                         actor="dashgpt",
                     )
 
-    def caches(self, source: sqlite3.Connection) -> None:
-        present = tables(source)
-        for table in TABLES:
-            if table not in present:
-                continue
-            columns = [r[1] for r in source.execute(f"PRAGMA table_info({table})")]
-            self.store.db.execute(
-                f"CREATE TABLE IF NOT EXISTS {table} ("
-                + ", ".join(
-                    f"{c} TEXT PRIMARY KEY" if i == 0 else f"{c} TEXT"
-                    for i, c in enumerate(columns)
-                )
-                + ")"
-            )
-            for r in source.execute(f"SELECT * FROM {table}"):
-                cursor = self.store.db.execute(
-                    f"INSERT OR IGNORE INTO {table} ({', '.join(columns)}) VALUES"
-                    f" ({', '.join('?' * len(columns))})",
-                    tuple(r),
-                )
-                self.count(f"{table} rows", cursor.rowcount)
+    def caches(self, source: Ledger) -> None:
+        for table, n in self.store.reviewers.import_ledger(source).items():
+            self.count(f"{table} rows", n)
 
 
 def run(store: Store, cfg: Config, path: Path) -> dict[str, int]:
-    source = open_source(path)
+    source = Ledger(path)
     try:
-        present = tables(source)
+        present = source.tables()
         job = Import(store, cfg)
         with store.atomic():
             if "tracked_items" in present:
-                job.tracked(source.execute("SELECT * FROM tracked_items ORDER BY key"))
+                job.tracked(source.tracked_items())
             tasks: set[str] = set()
             if "history_items" in present:
-                tasks = job.history(
-                    source.execute(
-                        "SELECT * FROM history_items ORDER BY created_at, id"
-                    )
-                )
+                tasks = job.history(source.history_items())
             if "actions" in present:
-                job.actions(source.execute("SELECT * FROM actions ORDER BY id"), tasks)
+                job.actions(source.actions(), tasks)
             job.caches(source)
         return job.counts
     finally:
@@ -384,12 +340,8 @@ def main(argv: list[str] | None = None) -> None:
     else:
         with tempfile.TemporaryDirectory(prefix="track-dashgpt-") as scratch:
             copy = Path(scratch) / "copy.sqlite"
-            if paths.db().exists():
-                source = sqlite3.connect(f"file:{paths.db()}?mode=ro", uri=True)
-                target = sqlite3.connect(copy)
-                source.backup(target)
-                target.close()
-                source.close()
+            if paths.database().exists():
+                snapshot(paths.database(), copy)
             store = Store(copy, actor="dashgpt")
             try:
                 counts = run(store, cfg, a.path)

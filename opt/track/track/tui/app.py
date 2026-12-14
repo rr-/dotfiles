@@ -367,13 +367,17 @@ class App:
             if ticket:
                 view.reveal(ticket)
                 view.reconcile(snapshot)
-        elif tab is not None and ticket:
-            self.all_now = self.survey_now()
-            self.refold()
-            self.chosen = next(
-                (i for i, ln in enumerate(self.now_lines) if ln.ticket == ticket), 0
-            )
-        self.next_refresh = 0
+            # Just loaded: the next look waits its interval, as after any other.
+            self.next_refresh = time.monotonic() + self.interval
+        else:
+            if tab is not None and ticket:
+                self.all_now = self.survey_now()
+                self.refold()
+                self.chosen = next(
+                    (i for i, ln in enumerate(self.now_lines) if ln.ticket == ticket),
+                    0,
+                )
+            self.next_refresh = 0
         self.dirty = True
 
     def new_view(self, name: str, snapshot: Snapshot) -> View:
@@ -509,7 +513,14 @@ class App:
                     self.tab_list, self.dirty = listed, True
                     self.tab_at = min(self.tab_at, len(listed) - 1)
             if self.view is None or self.project is None:
-                overview, now = self.survey(), self.survey_now()
+                # With tabs the project list is drawn nowhere: only the
+                # decisions screen (?) reads it.
+                overview = (
+                    self.survey()
+                    if self.tabs is None or self.deciding
+                    else self.overview
+                )
+                now = self.survey_now()
                 strip = (
                     self.sessions.listing()
                     if self.sessions is not None and self.on_now()
@@ -815,6 +826,8 @@ class App:
             return self.decision_key(key)
         elif key == "?" and not typing:
             self.deciding, self.decision_at, self.message = True, 0, ""
+            if self.view is None and self.tabs is not None:
+                self.overview = self.survey()
         elif key in ("tab", "backtab") and not typing and self.tabs is not None:
             self.show_tab(self.tab_at + (1 if key == "tab" else -1))
         elif (

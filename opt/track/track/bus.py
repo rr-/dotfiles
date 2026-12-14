@@ -229,7 +229,7 @@ def news(payload: dict[str, Any], db: Path | None = None) -> str:
         return ""
     store = Store(db)
     try:
-        store.db.execute(f"PRAGMA busy_timeout={DB_TIMEOUT_MS}")
+        store.set_busy_timeout(DB_TIMEOUT_MS)
         with inbox.delivery_lock(session, wait=False) as held:
             if not held:
                 return ""
@@ -295,15 +295,7 @@ def acted_on(store: Any, row: Any, payload: dict[str, Any]) -> None:
     if not project:
         names = sorted(sessions.scope_of(store, row).projects)
         project = next(
-            (
-                name
-                for name in names
-                if store.db.execute(
-                    "SELECT 1 FROM items WHERE project = ? AND slug = ?"
-                    " AND kind = 'ticket' AND deleted IS NULL",
-                    (name, slug),
-                ).fetchone()
-            ),
+            (name for name in names if store.items.has_ticket(name, slug)),
             "",
         )
     sessions.take(store, row["id"], project, slug)
@@ -416,10 +408,7 @@ def in_flight(store: Any, key: str) -> bool:
     from . import remote as rem
     from . import state
 
-    row = store.db.execute(
-        "SELECT * FROM items WHERE ext_key = ? AND kind = 'mr' AND deleted IS NULL",
-        (key,),
-    ).fetchone()
+    row = store.items.mr_by_key(key)
     if row is None or row["state"] not in ("open", "draft"):
         return False
     remote = rem.remote_of(row)

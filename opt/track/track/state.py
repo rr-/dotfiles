@@ -24,7 +24,7 @@ from __future__ import annotations
 import datetime
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -375,8 +375,29 @@ def remote_states(
     links: rem.Graph | None = None,
 ) -> list[tuple[sqlite3.Row, State, bool, str]]:
     """(row, state, shown in NOW, where) of every remote item; a ticket
-    with open change requests of the user's is shown through them."""
-    links = links or rem.graph(store)
+    with open change requests of the user's is shown through them. Kept
+    while the database stays as it was, for the links it keeps too."""
+    graph = rem.graph(store)
+    if links is not None and links is not graph:
+        return find_remote_states(store, cfg, identity, links)
+    return with_config(
+        store,
+        cfg,
+        ("remote_states", identity),
+        lambda: find_remote_states(store, cfg, identity, graph),
+    )
+
+
+def with_config[T](store: Store, cfg: Config, key: Any, compute: Callable[[], T]) -> T:
+    """store.memo for what cfg shapes too: kept per config object. cfg
+    rides along in the kept value, as an id is reused only once freed."""
+    kept, found = store.memo((key, id(cfg)), lambda: (cfg, compute()))
+    return found if kept is cfg else compute()
+
+
+def find_remote_states(
+    store: Store, cfg: Config, identity: str | None, links: rem.Graph
+) -> list[tuple[sqlite3.Row, State, bool, str]]:
     found = rem.rows(store, identity)
     events = rem.history(store, [r["id"] for r in found])
     waits = messages.waiting(store)
@@ -440,15 +461,11 @@ def of_row(store: Store, cfg: Config, row: sqlite3.Row) -> State:
 
 def moved_at(store: Store, project: str) -> dict[int, str]:
     """When each item's state last moved: its newest claim event or add."""
-    return {
-        row[0]: row[1]
-        for row in store.db.execute(
-            "SELECT e.item, MAX(e.at) FROM events e JOIN items i ON i.id = e.item"
-            " WHERE i.project = ? AND e.kind IN ('status', 'handoff', 'add', 'edit',"
-            " 'ask', 'reply', 'message') GROUP BY e.item",
-            (project,),
-        )
-    }
+    return store.memo(("moved_at", project), lambda: find_moved_at(store, project))
+
+
+def find_moved_at(store: Store, project: str) -> dict[int, str]:
+    return store.events.moved_at(project)
 
 
 def linked_mrs(store: Store, links: rem.Graph, item: int) -> tuple[dict[str, Any], ...]:

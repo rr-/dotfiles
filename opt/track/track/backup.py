@@ -26,7 +26,7 @@ def daily(
         folder.mkdir(parents=True, exist_ok=True)
         partial = target.with_suffix(".partial")
         partial.unlink(missing_ok=True)
-        store.db.execute("VACUUM INTO ?", (str(partial),))
+        store.copy_to(partial)
         partial.replace(target)
         taken = target
     prune(folder, today)

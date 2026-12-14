@@ -133,7 +133,7 @@ class StoreProtocolTests(ReviewCase):
         self.assertEqual(anchor["repo"], str(self.repo.resolve()))
         self.assertEqual(anchor["branch"], "pr/a")
         self.assertEqual(anchor["line_text"], "a")
-        kinds = [e["kind"] for e in self.store.events(self.item("a"))]
+        kinds = [e["kind"] for e in self.store.events.of(self.item("a"))]
         self.assertEqual(
             kinds[-4:],
             ["review_comment", "review_reply", "review_verdict", "review_update"],
@@ -146,7 +146,7 @@ class StoreProtocolTests(ReviewCase):
         self.assertEqual(self.load()[0]["id"], "x1")
         row = self.store.db.execute("SELECT item FROM threads").fetchone()
         self.assertIsNone(row["item"])
-        self.store.link(self.item("b"), "pr/zz", "branch")
+        self.store.links.add(self.item("b"), "pr/zz", "branch")
         self.put(APPROVAL, ctx=self.context("pr/zz"))
         row = self.store.db.execute("SELECT item FROM threads").fetchone()
         self.assertEqual(row["item"], self.item("b"))
@@ -274,7 +274,7 @@ class CloseTests(ReviewCase):
         self.call("close", json.dumps({"pid": pid, "range": "main..pr/a", **status}))
 
     def closed(self) -> dict:
-        found = self.store.events(self.item("a"), ("review_closed",))
+        found = self.store.events.of(self.item("a"), ("review_closed",))
         return json.loads(found[-1]["payload"])
 
     def session_on(self, status: str) -> None:
@@ -310,7 +310,7 @@ class CloseTests(ReviewCase):
         self.assertIn("#c1 came to you as they were left", said)
         self.assertNotIn("why?", said)  # not sent twice
         # The move is the review's, so no second line says the user moved it.
-        moves = self.store.events(self.item("a"), ("status",))
+        moves = self.store.events.of(self.item("a"), ("status",))
         self.assertEqual(moves[-1]["actor"], "review")
 
     def test_nothing_moves_while_the_review_is_open(self) -> None:
@@ -732,11 +732,11 @@ def test_a_review_of_a_leaf_on_its_groups_branch_closes(store, tmp_path) -> None
             reviews.store_main([op, ctx], store)
 
     call("open", {"pid": 4242, "range": "pr/base..pr/g"})
-    (opened,) = store.events(store.item_id("demo", "c"), ("review_opened",))
+    (opened,) = store.events.of(store.item_id("demo", "c"), ("review_opened",))
     call("close", {"pid": 4242, "range": "pr/base..pr/g", **COVERED})
     row = store.load("demo").row("c")
     assert (row["status"], row.get("reason")) == ("agent", "land")
-    assert store.events(store.item_id("demo", "c"), ("review_closed",))
+    assert store.events.of(store.item_id("demo", "c"), ("review_closed",))
 
 
 def test_a_dead_review_on_a_group_closes_on_its_ranged_leaf(store, tmp_path) -> None:
@@ -816,7 +816,7 @@ def test_a_branch_names_a_ticket_of_another_project_on_the_repo(
 ) -> None:
     call = shared_repo(store, tmp_path)
     call("open", {"pid": 4242, "range": "main..pr/t"})
-    assert store.events(store.item_id("two", "t"), ("review_opened",))
+    assert store.events.of(store.item_id("two", "t"), ("review_opened",))
 
 
 def test_a_review_closes_once(store, tmp_path) -> None:

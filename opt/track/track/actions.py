@@ -75,9 +75,7 @@ def owner_of(store: Store, row: sqlite3.Row) -> str:
 def presence(store: Store, agent: str) -> str:
     """working, idle, or "" when the agent has no live session."""
     found = ""
-    for row in store.db.execute(
-        "SELECT * FROM sessions WHERE agent = ? AND status != 'ended'", (agent,)
-    ):
+    for row in store.sessions.live_of(agent):
         if sessions.alive(row):
             if row["status"] == "working":
                 return "working"
@@ -93,12 +91,7 @@ def reviewable(store: Store, item: int) -> bool:
     """A local item has a range to review: a review handoff or a branch."""
     if reviews.last_review_handoff(store, item):
         return True
-    return (
-        store.db.execute(
-            "SELECT 1 FROM links WHERE item = ? AND via = 'branch'", (item,)
-        ).fetchone()
-        is not None
-    )
+    return store.links.has_branch(item)
 
 
 def can_run(cfg: Config, row: sqlite3.Row, method: str) -> str:

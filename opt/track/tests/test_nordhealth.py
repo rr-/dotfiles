@@ -43,7 +43,7 @@ class RoutingTests(StoreCase):
         now = datetime.datetime.now(datetime.UTC)
         with self.store.atomic():
             routing.cache_slack_observation(
-                self.store.db, ROTATION, POST, now.isoformat()
+                self.store.reviewers, ROTATION, POST, now.isoformat()
             )
 
     def test_code_owners_first_then_a_sticky_buddy(self) -> None:
@@ -79,7 +79,9 @@ class RoutingTests(StoreCase):
         other = rem.need(self.store, "!13")
         self.assertEqual(nh.suggest_reviewers(self.store, other)[0], "alekos.sotiriou")
         with self.store.atomic():
-            routing.mark_unavailable(self.store.db, "alekos.sotiriou", "vacation")
+            routing.mark_unavailable(
+                self.store.reviewers, "alekos.sotiriou", "vacation"
+            )
         self.assertNotIn("alekos.sotiriou", nh.suggest_reviewers(self.store, other))
 
     def test_a_backend_only_mr_skips_frontend_reviewers(self) -> None:
@@ -97,7 +99,7 @@ class RoutingTests(StoreCase):
     def test_the_rotation_needs_a_real_post(self) -> None:
         with self.assertRaises(ValueError):
             routing.cache_slack_observation(
-                self.store.db, ROTATION, "https://x", "2026-12-01T00:00:00+00:00"
+                self.store.reviewers, ROTATION, "https://x", "2026-12-01T00:00:00+00:00"
             )
         self.assertEqual(
             routing.parse_rotation(ROTATION),

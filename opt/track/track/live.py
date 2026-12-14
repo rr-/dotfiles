@@ -489,6 +489,9 @@ def focused_lines(
     if not names:
         return lines
     router = tabs.Router(store, cfg)
+    # A remote line names its row exactly: its connector and key. One read
+    # of them all, not a lookup per line (focus mode's NOW is every line).
+    remote = {(r["source"], r["ext_key"]): r for r in rem.rows(store)}
     kept = []
     for line in lines:
         if not line.ticket and not line.project:
@@ -496,7 +499,9 @@ def focused_lines(
         if not line.remote:
             home = router.top.get(line.project, line.project)
         else:
-            row = rem.find(store, line.ticket)
+            row = remote.get((line.project.removeprefix("@"), line.ticket))
+            if row is None:
+                row = rem.find(store, line.ticket)
             home = router.tab(row) if row is not None else ""
         if home in names:
             kept.append(line)

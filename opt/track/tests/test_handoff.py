@@ -30,7 +30,7 @@ class HandoffTests(StoreCase):
         return changes.handoff(self.store, self.store.load("demo"), ticket, **values)  # type: ignore[arg-type]
 
     def last(self, ticket: str = "a") -> tuple[str, dict]:
-        event = self.store.events(self.store.item_id("demo", ticket))[-1]
+        event = self.store.events.of(self.store.item_id("demo", ticket))[-1]
         return event["kind"], json.loads(event["payload"])
 
     def test_review_needs_where_and_sets_review(self) -> None:

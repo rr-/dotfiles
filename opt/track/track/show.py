@@ -139,13 +139,7 @@ def local_facts(store: Store, row: sqlite3.Row) -> list[tuple[str, str]]:
         out.append(("size", row["size"]))
     if row["owner"]:
         out.append(("owner", row["owner"]))
-    branches = [
-        str(r["other"])
-        for r in store.db.execute(
-            "SELECT other FROM links WHERE item = ? AND via = 'branch' ORDER BY other",
-            (row["id"],),
-        )
-    ]
+    branches = store.links.branches(row["id"])
     if branches:
         out.append(("branch", ", ".join(branches)))
     for other in sorted(rem.graph(store).of(row["id"])):
@@ -226,10 +220,7 @@ def detail(
     said = messages.panel(store, row["id"])
     if said:
         lines += ["", said]
-    found = store.db.execute(
-        "SELECT * FROM events WHERE item = ? ORDER BY id DESC LIMIT ?",
-        (row["id"], events),
-    ).fetchall()
+    found = store.events.latest(row["id"], events)
     if found:
         lines += ["", "## Events", ""] + [event_line(e) for e in found]
     return "\n".join(lines)

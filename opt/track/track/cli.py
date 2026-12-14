@@ -33,12 +33,11 @@ import argparse
 import datetime
 import json
 import math
-import sqlite3
 import sys
 from collections.abc import Callable
 
 from . import text
-from .store import Store
+from .store import DatabaseError, Store
 
 COMMANDS: dict[str, Callable[[list[str]], None]] = {}
 
@@ -338,7 +337,7 @@ def snapshot(store: Store) -> None:
 
     try:
         backup.daily(store)
-    except (OSError, sqlite3.Error) as error:
+    except (OSError, DatabaseError) as error:
         print(f"track: no snapshot today: {error}", file=sys.stderr)
 
 
@@ -442,9 +441,7 @@ def run(argv: list[str], store: Store | None) -> None:
         from . import remote as rem
 
         graves = rem.buried(store)
-        for row in store.db.execute(
-            "SELECT * FROM items WHERE deleted IS NULL ORDER BY id"
-        ):
+        for row in store.items.live():
             if row["id"] in graves:
                 print(f"{rem.name_of(row)}  {row['state']}  {row['title']}")
         return

@@ -57,7 +57,7 @@ from . import changes, messages, paths
 from .here import branch as current_branch
 from .here import ticket_for_branch
 from .model import TrackError, Word
-from .store import Store, now
+from .store import DatabaseError, Store, now, snapshot
 
 EVENT_KINDS = (
     "review_comment",
@@ -120,18 +120,11 @@ def anchor(repo: str, rec: dict) -> dict:
 
 
 def find_thread(store: Store, repo: str, ref: str) -> sqlite3.Row | None:
-    return store.db.execute(
-        "SELECT * FROM threads WHERE kind = 'code' AND repo = ? AND ref = ?",
-        (repo, ref),
-    ).fetchone()
+    return store.threads.code_thread(repo, ref)
 
 
 def find_message(store: Store, repo: str, ref: str) -> sqlite3.Row | None:
-    return store.db.execute(
-        "SELECT m.*, t.item AS item FROM messages m JOIN threads t ON t.id = m.thread"
-        " WHERE t.kind = 'code' AND t.repo = ? AND m.ref = ?",
-        (repo, ref),
-    ).fetchone()
+    return store.threads.code_message(repo, ref)
 
 
 def actor_of(rec: dict) -> str:
@@ -153,12 +146,7 @@ def append(
     if not isinstance(rec, dict):
         raise TrackError("review-store: a record is a JSON object")
     with store.atomic():
-        if (
-            key
-            and store.db.execute(
-                "SELECT 1 FROM events WHERE key = ?", (key,)
-            ).fetchone()
-        ):
+        if key and store.events.has_key(key):
             return False
         if item is None and rec.get("branch"):
             item = item_for(store, ctx.worktree, str(rec["branch"]))
@@ -185,27 +173,20 @@ def put_comment(
     ref = rec["id"]
     if (thread := find_thread(store, ctx.repo, ref)) is not None:
         merged = json.loads(thread["record"]) | rec
-        store.db.execute(
-            "UPDATE threads SET record = ?, question = ?, status = ?, anchor = ?"
-            " WHERE id = ?",
-            (
-                json.dumps(merged, ensure_ascii=False),
-                str(merged.get("text", "")),
-                str(merged.get("status", "open")),
-                json.dumps(anchor(ctx.repo, merged), ensure_ascii=False),
-                thread["id"],
-            ),
+        store.threads.update_code(
+            thread["id"],
+            json.dumps(merged, ensure_ascii=False),
+            str(merged.get("text", "")),
+            str(merged.get("status", "open")),
+            json.dumps(anchor(ctx.repo, merged), ensure_ascii=False),
         )
         return "review_update", thread["item"]
     if (message := find_message(store, ctx.repo, ref)) is not None:
         merged = json.loads(message["record"]) | rec
-        store.db.execute(
-            "UPDATE messages SET record = ?, text = ? WHERE id = ?",
-            (
-                json.dumps(merged, ensure_ascii=False),
-                str(merged.get("text", "")),
-                message["id"],
-            ),
+        store.threads.update_reply(
+            message["id"],
+            json.dumps(merged, ensure_ascii=False),
+            str(merged.get("text", "")),
         )
         return "review_update", message["item"]
     parent = rec.get("reply_to")
@@ -213,65 +194,42 @@ def put_comment(
     if isinstance(parent, str):
         root = find_thread(store, ctx.repo, parent)
         if root is None and (up := find_message(store, ctx.repo, parent)):
-            root = store.db.execute(
-                "SELECT * FROM threads WHERE id = ?", (up["thread"],)
-            ).fetchone()
+            root = store.threads.get(up["thread"])
     record = json.dumps(rec, ensure_ascii=False)
     if root is not None:
-        store.db.execute(
-            "INSERT INTO messages (thread, author, text, at, ref, record)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                root["id"],
-                str(rec.get("author", "")),
-                str(rec.get("text", "")),
-                str(rec.get("created", "")) or now(),
-                ref,
-                record,
-            ),
+        store.threads.add_reply(
+            root["id"],
+            str(rec.get("author", "")),
+            str(rec.get("text", "")),
+            str(rec.get("created", "")) or now(),
+            ref,
+            record,
         )
         return "review_reply", root["item"]
     # A root, or a reply whose thread is gone, which git review shows as one.
-    store.db.execute(
-        "INSERT INTO threads (kind, item, repo, ref, record, anchor, question,"
-        " status, created) VALUES ('code', ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            item,
-            ctx.repo,
-            ref,
-            record,
-            json.dumps(anchor(ctx.repo, rec), ensure_ascii=False),
-            str(rec.get("text", "")),
-            str(rec.get("status", "open")),
-            str(rec.get("created", "")) or now(),
-        ),
+    store.threads.add_code(
+        item,
+        ctx.repo,
+        ref,
+        record,
+        json.dumps(anchor(ctx.repo, rec), ensure_ascii=False),
+        str(rec.get("text", "")),
+        str(rec.get("status", "open")),
+        str(rec.get("created", "")) or now(),
     )
     return "review_comment", item
 
 
 def adopt(store: Store, repo: str, branch: str, item: int) -> None:
     """Item-less threads of a branch join the item it now belongs to."""
-    store.db.execute(
-        "UPDATE threads SET item = ? WHERE kind = 'code' AND repo = ? AND item IS"
-        " NULL AND json_extract(anchor, '$.branch') = ?",
-        (item, repo, branch),
-    )
+    store.threads.adopt_code(item, repo, branch)
 
 
 def drop(store: Store, ctx: Context, ids: list[str], titles: list[str]) -> None:
     """Forgets the threads and verdicts of commits that landed."""
     with store.atomic():
         for ref in ids:
-            store.db.execute(
-                "UPDATE threads SET status = 'pruned', ref = ref || '~' || id"
-                " WHERE kind = 'code' AND repo = ? AND ref = ?",
-                (ctx.repo, ref),
-            )
-            store.db.execute(
-                "UPDATE messages SET ref = ref || '~' || id WHERE ref = ? AND thread"
-                " IN (SELECT id FROM threads WHERE kind = 'code' AND repo = ?)",
-                (ref, ctx.repo),
-            )
+            store.threads.prune_code(ctx.repo, ref)
         store.event(
             None, "review_prune", {"repo": ctx.repo, "ids": ids, "titles": titles}
         )
@@ -284,25 +242,12 @@ def drop(store: Store, ctx: Context, ids: list[str], titles: list[str]) -> None:
 def records(store: Store, repo: str) -> list[dict]:
     """The repository's records, replaying as git review's file would."""
     out: list[dict] = []
-    threads = store.db.execute(
-        "SELECT id, record FROM threads WHERE kind = 'code' AND repo = ? AND"
-        " status != 'pruned' ORDER BY created, id",
-        (repo,),
-    ).fetchall()
-    for thread in threads:
+    for thread in store.threads.live_code(repo):
         out.append(json.loads(thread["record"]))
-        for m in store.db.execute(
-            "SELECT record FROM messages WHERE thread = ? AND record IS NOT NULL"
-            " ORDER BY at, id",
-            (thread["id"],),
-        ):
+        for m in store.threads.records(thread["id"]):
             out.append(json.loads(m["record"]))
     verdicts: list[dict] = []
-    for event in store.db.execute(
-        "SELECT kind, payload FROM events WHERE kind IN ('review_verdict',"
-        " 'review_prune') AND json_extract(payload, '$.repo') = ? ORDER BY id",
-        (repo,),
-    ):
+    for event in store.events.verdicts_and_prunes(repo):
         payload = json.loads(event["payload"])
         if event["kind"] == "review_verdict":
             verdicts.append(payload["record"])
@@ -316,22 +261,12 @@ def code_threads(
     store: Store, repo: str | None = None, status: str | None = "open"
 ) -> list[dict[str, Any]]:
     """Code review threads with their replies, for agents answering them."""
-    query = "SELECT * FROM threads WHERE kind = 'code' AND status != 'pruned'"
-    args: list[str] = []
-    if repo:
-        query += " AND repo = ?"
-        args.append(repo)
-    if status:
-        query += " AND status = ?"
-        args.append(status)
     out = []
-    for t in store.db.execute(query + " ORDER BY created, id", args).fetchall():
+    for t in store.threads.code_listing(repo, status):
         rec = json.loads(t["record"] or "{}")
         replies = [
             {"ref": m["ref"], "author": m["author"], "text": m["text"], "at": m["at"]}
-            for m in store.db.execute(
-                "SELECT * FROM messages WHERE thread = ? ORDER BY at, id", (t["id"],)
-            )
+            for m in store.threads.messages(t["id"])
         ]
         where = {
             k: rec[k]
@@ -363,12 +298,7 @@ def reply(
         raise TrackError("the reply's text must not be empty")
     if messages.find(store, ref) is not None:
         return messages.reply(store, ref, text, "agent")
-    query = (
-        "SELECT t.repo FROM threads t WHERE t.kind = 'code' AND t.ref = ?"
-        " UNION SELECT t.repo FROM messages m JOIN threads t ON t.id = m.thread"
-        " WHERE t.kind = 'code' AND m.ref = ?"
-    )
-    repos = sorted({r[0] for r in store.db.execute(query, (ref, ref))})
+    repos = sorted(store.threads.code_repos(ref))
     if repo:
         repo = str(Path(repo).expanduser().resolve())
         repos = [r for r in repos if r == repo]
@@ -388,12 +318,8 @@ def reply(
 
 
 def version(store: Store, repo: str) -> str:
-    found = store.db.execute(
-        f"SELECT COUNT(*), MAX(id) FROM events WHERE kind IN"
-        f" ({','.join('?' * len(EVENT_KINDS))}) AND json_extract(payload, '$.repo') = ?",
-        (*EVENT_KINDS, repo),
-    ).fetchone()
-    return f"{found[0]}:{found[1] or 0}"
+    count, newest = store.events.review_extent(EVENT_KINDS, repo)
+    return f"{count}:{newest or 0}"
 
 
 def store_main(argv: list[str], store: Store | None = None) -> None:
@@ -405,7 +331,7 @@ def store_main(argv: list[str], store: Store | None = None) -> None:
         )
     op, ctx = argv[0], Context.parse(argv[1])
     if op == "watch":
-        print(stamp_file(store.path if store else paths.db()))
+        print(stamp_file(store.path if store else paths.database()))
         return
     store = store or Store()
     if op == "load":
@@ -455,17 +381,7 @@ def by_range(store: Store, projects: str | list[str], rng: str) -> int | None:
     names = [projects] if isinstance(projects, str) else list(projects)
     if not rng or not names:
         return None
-    found = store.db.execute(
-        "SELECT e.item FROM events e JOIN items i ON i.id = e.item"
-        " WHERE e.kind = 'handoff' AND json_extract(e.payload, '$.range') = ?"
-        f" AND i.project IN ({','.join('?' * len(names))})"
-        " AND i.kind = 'ticket' AND i.deleted IS NULL"
-        " AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent = i.id"
-        "  AND c.deleted IS NULL)"
-        " ORDER BY e.id DESC LIMIT 1",
-        (rng, *names),
-    ).fetchone()
-    return found["item"] if found else None
+    return store.events.handed_off_leaf(names, rng)
 
 
 def opened(store: Store, ctx: Context, info: dict) -> None:
@@ -490,11 +406,7 @@ def opened(store: Store, ctx: Context, info: dict) -> None:
 
 def still_open(store: Store) -> list[sqlite3.Row]:
     """The reviews opened and not closed, oldest first."""
-    return store.db.execute(
-        "SELECT * FROM events o WHERE o.kind = 'review_opened' AND NOT EXISTS"
-        " (SELECT 1 FROM events c WHERE c.kind = 'review_closed'"
-        " AND json_extract(c.payload, '$.opened') = o.id) ORDER BY o.id"
-    ).fetchall()
+    return store.events.open_reviews()
 
 
 def closed(store: Store, ctx: Context, info: dict) -> str:
@@ -551,11 +463,7 @@ def being_worked(store: Store, item: int, word: str, reason: str) -> bool:
     """A worker still on the item: it is agent·work or agent·reply with a
     session on it (or a ticket under it) alive, or such a session is
     in the middle of a turn."""
-    sessions = store.db.execute(
-        "SELECT s.status FROM sessions s JOIN items i ON i.id = s.item"
-        " WHERE s.status != 'ended' AND (i.id = ? OR i.parent = ?)",
-        (item, item),
-    ).fetchall()
+    sessions = store.sessions.working_under(item)
     if any(s["status"] == "working" for s in sessions):
         return True
     return bool(sessions) and (word, reason) in (
@@ -575,12 +483,7 @@ def close(store: Store, opened_row: sqlite3.Row, status: dict) -> str:
     op = json.loads(opened_row["payload"])
     repo, item = op["repo"], opened_row["item"]
     bundle = []
-    for event in store.db.execute(
-        "SELECT payload FROM events WHERE id > ? AND actor = 'user' AND kind IN"
-        " ('review_comment', 'review_reply') AND json_extract(payload, '$.repo') = ?"
-        " ORDER BY id",
-        (opened_row["id"], repo),
-    ):
+    for event in store.events.user_comments_since(opened_row["id"], repo):
         rec = json.loads(event["payload"]).get("record", {})
         bundle.append({k: rec[k] for k in BUNDLED if rec.get(k) is not None})
     commits = [c for c in status.get("commits") or [] if isinstance(c, dict)]
@@ -589,12 +492,7 @@ def close(store: Store, opened_row: sqlite3.Row, status: dict) -> str:
     approved = [v["title"] for v in verdicts if v["verdict"] == "approved"]
     covered = bool(status.get("covered")) and bool(commits)
     row = store.item(item) if item is not None else None
-    if (
-        row is not None
-        and store.db.execute(
-            "SELECT 1 FROM items WHERE parent = ? AND deleted IS NULL", (item,)
-        ).fetchone()
-    ):
+    if row is not None and store.items.has_children(item):
         # A group's state comes from its leaves: the review moves the leaf
         # handed off with its range, or nothing.
         item = by_range(store, row["project"], op.get("range", ""))
@@ -643,11 +541,7 @@ def close(store: Store, opened_row: sqlite3.Row, status: dict) -> str:
     }
     actor = store.actor
     with store.atomic():
-        if store.db.execute(
-            "SELECT 1 FROM events WHERE kind = 'review_closed'"
-            " AND json_extract(payload, '$.opened') = ?",
-            (opened_row["id"],),
-        ).fetchone():
+        if store.events.review_closed(opened_row["id"]):
             # Another closer (the quit and a reap) got there first.
             return ""
         if move and plan is not None:
@@ -713,7 +607,7 @@ def review_status(
                 continue
             worktree = (branch and worktree_with(repo, branch)) or repo
             return (lister or list_status)(store, worktree, rng.strip() or head)
-    except (TrackError, KeyError, sqlite3.Error):
+    except (TrackError, KeyError, DatabaseError):
         return None
     return None
 
@@ -768,7 +662,7 @@ def git(cwd: str, *args: str) -> str | None:
 
 
 def last_review_handoff(store: Store, item: int) -> dict[str, Any]:
-    for event in reversed(store.events(item, ("handoff",))):
+    for event in reversed(store.events.of(item, ("handoff",))):
         payload = json.loads(event["payload"])
         if payload.get("next") == "review":
             return payload
@@ -794,12 +688,7 @@ def target_for(store: Store, project: str, ticket: str) -> Target:
     handoff = last_review_handoff(store, item)
     rng, branch = handoff.get("range", ""), handoff.get("branch", "")
     if not branch:
-        linked = store.db.execute(
-            "SELECT other FROM links WHERE item = ? AND via = 'branch'"
-            " ORDER BY created DESC",
-            (item,),
-        ).fetchone()
-        branch = linked[0] if linked else ""
+        branch = store.links.newest_branch(item)
     if not rng and not branch:
         raise TrackError(
             f"{ticket}: nothing to review; hand off with next=review and a range "
@@ -828,17 +717,15 @@ def launch(
 ) -> str:
     """Runs git review on the target with track as its store; its close
     moves the state. Says what the close said."""
-    since = store.db.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+    since = store.events.newest()
     args = ["git", "-c", f"review.store={store_command()}", "review"]
     env = {**os.environ, "TRACK_DB": str(store.path)}
     env.pop("GIT_REVIEW_STORE", None)
     run([*args, target.range], cwd=target.worktree, env=env, check=False)
     reap(store)
-    found = store.db.execute(
-        "SELECT payload FROM events WHERE kind = 'review_closed' AND id > ?"
-        " AND item = ? ORDER BY id DESC LIMIT 1",
-        (since, store.item_id(target.project, target.ticket)),
-    ).fetchone()
+    found = store.events.last_close_since(
+        since, store.item_id(target.project, target.ticket)
+    )
     if found is None:
         return f"{target.ticket}: reviewed, nothing new"
     return f"{target.ticket}: {json.loads(found['payload'])['said']}"
@@ -923,12 +810,8 @@ def import_main(argv: list[str]) -> None:
     # A dry run imports into a copy, never touching (or making) the database.
     with tempfile.TemporaryDirectory(prefix="track-import-") as scratch:
         copy = Path(scratch) / "copy.sqlite"
-        if paths.db().exists():
-            source = sqlite3.connect(f"file:{paths.db()}?mode=ro", uri=True)
-            target = sqlite3.connect(copy)
-            source.backup(target)
-            target.close()
-            source.close()
+        if paths.database().exists():
+            snapshot(paths.database(), copy)
         store = Store(copy)
         try:
             import_all(store, a.repos)

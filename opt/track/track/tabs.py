@@ -140,7 +140,13 @@ class Router:
 
 def tabs(store: Store, cfg: Config, buried: bool = False) -> list[Tab]:
     """NOW, then per identity (the config's order) its top-level projects
-    and its catch-all."""
+    and its catch-all. Kept while the database stays as it was."""
+    return states.with_config(
+        store, cfg, ("tabs", buried), lambda: find_tabs(store, cfg, buried)
+    )
+
+
+def find_tabs(store: Store, cfg: Config, buried: bool) -> list[Tab]:
     links = rem.graph(store)
     router = Router(store, cfg, links)
     balls = states.remote_states(store, cfg, None, links)

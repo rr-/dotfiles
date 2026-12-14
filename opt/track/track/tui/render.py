@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import functools
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -539,6 +540,11 @@ class NowTree:
 
     def act(self) -> int:
         """The verb column's width: none while no row has a verb."""
+        return self.act_width
+
+    @functools.cached_property
+    def act_width(self) -> int:
+        # Every row asks; NOW can hold a thousand lines.
         return max(
             (cell_len(line.verb) + 2 for line in self.now if line.verb), default=0
         )
@@ -601,36 +607,47 @@ class NowTree:
     def __rich_console__(self, console: Console, options):
         width = options.max_width
         key, title = self.widths(width)
-        rows: list[tuple[Text, bool]] = []
+        # Each row as how to draw it: only the ones that fit are drawn.
+        rows: list[tuple[Callable[[], Text], bool]] = []
         group = None
         for index, line in enumerate(self.now):
             if line.group != group:
                 group = line.group
                 style = "track.error" if line.overdue else "track.title"
-                rows.append((rule(line.group or "NOW", width, style), False))
+                heading = line.group or "NOW"
+                rows.append((lambda h=heading, st=style: rule(h, width, st), False))
             chosen = index == self.selected
-            rows.append((self.row(index, key, title), chosen))
+            rows.append((lambda i=index: self.row(i, key, title), chosen))
         if not self.now:
-            rows.append((Text("  nothing waits on anyone", style="track.dim"), False))
+            nothing = Text("  nothing waits on anyone", style="track.dim")
+            rows.append((lambda: nothing, False))
         if self.snapshots:
-            rows.append((rule("BOARD", width, "track.title"), False))
+            rows.append((lambda: rule("BOARD", width, "track.title"), False))
             name_width = max(cell_len(s.project) for s in self.snapshots)
             for index, snapshot in enumerate(self.snapshots):
                 here = len(self.now) + index == self.selected
                 rows.append(
-                    (Text("› " if here else "  ") + summary(snapshot, name_width), here)
+                    (
+                        lambda h=here, sn=snapshot: (
+                            Text("› " if h else "  ") + summary(sn, name_width)
+                        ),
+                        here,
+                    )
                 )
         if self.strip:
-            rows.append((rule("SESSIONS", width, "track.title"), False))
+            rows.append((lambda: rule("SESSIONS", width, "track.title"), False))
             first = len(self.now) + len(self.snapshots)
             for index, text in enumerate(strip_rows(self.strip)):
                 here = first + index == self.selected
-                rows.append((Text("› " if here else "  ") + text, here))
+                rows.append(
+                    (lambda h=here, t=text: Text("› " if h else "  ") + t, here)
+                )
         body = max(1, self.height - 1)
         at = next((i for i, (_, chosen) in enumerate(rows) if chosen), 0)
         top = max(0, at - body + 1)
         yield self.header(key, title)
-        for text, chosen in rows[top : top + body]:
+        for draw, chosen in rows[top : top + body]:
+            text = draw()
             text.no_wrap, text.overflow = True, "ellipsis"
             if chosen:
                 text.stylize("track.selected")

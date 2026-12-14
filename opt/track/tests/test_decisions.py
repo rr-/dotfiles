@@ -39,7 +39,7 @@ class DecisionTests(StoreCase):
         self.assertEqual(self.ask("one"), "q1")
         self.assertEqual(self.ask("two"), "q2")
         self.assertEqual(self.ask("one", ticket="a"), "q3")
-        self.assertEqual(self.store.meta("decision_seq"), "3")
+        self.assertEqual(self.store.sync.meta("decision_seq"), "3")
         self.assertEqual(self.store.find_decision("q2").project, "two")
 
     def test_ids_are_never_reused(self) -> None:
@@ -50,7 +50,7 @@ class DecisionTests(StoreCase):
         # Without the counter, ids go on from the highest one still held.
         self.store.db.execute("DELETE FROM meta WHERE key = 'decision_seq'")
         self.assertEqual(self.ask("one"), "q4")
-        self.store.set_meta("decision_seq", "1")
+        self.store.sync.set_meta("decision_seq", "1")
         self.assertEqual(self.ask("one"), "q5")
 
     def test_ask_checks_its_input(self) -> None:

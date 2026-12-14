@@ -26,7 +26,7 @@ class StoreTests(StoreCase):
 
     def kinds(self, ticket: str) -> list[str]:
         item = self.store.item_id("demo", ticket)
-        return [e["kind"] for e in self.store.events(item)]
+        return [e["kind"] for e in self.store.events.of(item)]
 
     def test_wal_mode(self) -> None:
         mode = self.store.db.execute("PRAGMA journal_mode").fetchone()[0]
@@ -45,7 +45,7 @@ class StoreTests(StoreCase):
         changes.set_status(self.store, plan, "a", "done")
         self.assertEqual(self.kinds("a")[-1], "status")
         payload = json.loads(
-            self.store.events(self.store.item_id("demo", "a"))[-1]["payload"]
+            self.store.events.of(self.store.item_id("demo", "a"))[-1]["payload"]
         )
         self.assertEqual(
             payload,
@@ -226,7 +226,7 @@ class NestingTests(StoreCase):
         owners = {n: self.store.owner(n) for n in ("trx", "tr06", "deep")}
         self.assertEqual(owners, {"trx": "koko", "tr06": "koko", "deep": "koko"})
         item = self.store.project_row("trx")["id"]
-        event = self.store.events(item, ("owner",))[-1]
+        event = self.store.events.of(item, ("owner",))[-1]
         payload = json.loads(event["payload"])
         self.assertEqual(
             payload, {"from": "kuu", "to": "koko", "under": ["tr06", "deep"]}

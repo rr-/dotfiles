@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import urllib.parse
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+
+from ..store import ReviewerStore
 
 CHANNEL_ID = "C03TN1TFFA7"
 CHANNEL_URL = f"https://nordhealth.slack.com/archives/{CHANNEL_ID}"
@@ -111,23 +112,11 @@ def parse_rotation(text: str) -> tuple[str, ...]:
     )
 
 
-def has_table(db: sqlite3.Connection, name: str) -> bool:
-    return bool(
-        db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
-        ).fetchone()
-    )
-
-
-def cached_rotation(db: sqlite3.Connection) -> Rotation | None:
-    if not has_table(db, "reviewer_rotation_cache"):
+def cached_rotation(reviewers: ReviewerStore) -> Rotation | None:
+    text = reviewers.rotation_data(CHANNEL_ID)
+    if text is None:
         return None
-    row = db.execute(
-        "SELECT data FROM reviewer_rotation_cache WHERE source = ?", (CHANNEL_ID,)
-    ).fetchone()
-    if not row:
-        return None
-    data = json.loads(row[0])
+    data = json.loads(text)
     return Rotation(
         tuple(data["usernames"]),
         data["source_url"],
@@ -135,24 +124,17 @@ def cached_rotation(db: sqlite3.Connection) -> Rotation | None:
     )
 
 
-def store_rotation(db: sqlite3.Connection, rotation: Rotation) -> None:
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS reviewer_rotation_cache"
-        " (source TEXT PRIMARY KEY, data TEXT NOT NULL)"
-    )
+def store_rotation(reviewers: ReviewerStore, rotation: Rotation) -> None:
     data = {
         "usernames": rotation.usernames,
         "source_url": rotation.source_url,
         "fetched_at": rotation.fetched_at.isoformat(),
     }
-    db.execute(
-        "INSERT OR REPLACE INTO reviewer_rotation_cache (source, data) VALUES (?, ?)",
-        (CHANNEL_ID, json.dumps(data)),
-    )
+    reviewers.set_rotation_data(CHANNEL_ID, json.dumps(data))
 
 
 def cache_slack_observation(
-    db: sqlite3.Connection,
+    reviewers: ReviewerStore,
     message_text: str,
     source_url: str,
     observed_at: str,
@@ -176,16 +158,16 @@ def cache_slack_observation(
             "The Slack read must be within the last 24 hours and not in the future"
         )
     rotation = Rotation(parse_rotation(message_text), source_url, fetched_at)
-    existing = cached_rotation(db)
+    existing = cached_rotation(reviewers)
     if existing and existing.fetched_at > fetched_at:
         raise ValueError("A newer Slack observation is already cached")
-    store_rotation(db, rotation)
+    store_rotation(reviewers, rotation)
     return rotation
 
 
-def get_rotation(db: sqlite3.Connection, now: datetime | None = None) -> Rotation:
+def get_rotation(reviewers: ReviewerStore, now: datetime | None = None) -> Rotation:
     now = now or datetime.now(UTC)
-    rotation = cached_rotation(db)
+    rotation = cached_rotation(reviewers)
     if rotation and timedelta(0) <= now - rotation.fetched_at < CACHE_TTL:
         return rotation
     raise ValueError(
@@ -245,46 +227,22 @@ def select_route(
     return Route(candidates, rotation.source_url)
 
 
-def get_buddy(db: sqlite3.Connection, source_url: str) -> str | None:
-    if not has_table(db, "reviewer_buddy"):
-        return None
-    row = db.execute(
-        "SELECT username FROM reviewer_buddy WHERE source_url = ?", (source_url,)
-    ).fetchone()
-    return row[0] if row else None
+def get_buddy(reviewers: ReviewerStore, source_url: str) -> str | None:
+    return reviewers.buddy(source_url)
 
 
-def set_buddy(db: sqlite3.Connection, source_url: str, username: str) -> None:
+def set_buddy(reviewers: ReviewerStore, source_url: str, username: str) -> None:
     """A new weekly post (another source_url) starts a fresh pick."""
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS reviewer_buddy"
-        " (source_url TEXT PRIMARY KEY, username TEXT NOT NULL)"
-    )
-    db.execute(
-        "INSERT OR REPLACE INTO reviewer_buddy (source_url, username) VALUES (?, ?)",
-        (source_url, username),
-    )
+    reviewers.set_buddy(source_url, username)
 
 
-def get_unavailable(db: sqlite3.Connection) -> frozenset[str]:
-    if not has_table(db, "reviewer_unavailable"):
-        return frozenset()
-    return frozenset(
-        r[0] for r in db.execute("SELECT username FROM reviewer_unavailable")
-    )
+def get_unavailable(reviewers: ReviewerStore) -> frozenset[str]:
+    return reviewers.unavailable()
 
 
-def mark_unavailable(db: sqlite3.Connection, username: str, reason: str = "") -> None:
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS reviewer_unavailable"
-        " (username TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '')"
-    )
-    db.execute(
-        "INSERT OR REPLACE INTO reviewer_unavailable (username, reason) VALUES (?, ?)",
-        (username, reason),
-    )
+def mark_unavailable(reviewers: ReviewerStore, username: str, reason: str = "") -> None:
+    reviewers.mark_unavailable(username, reason)
 
 
-def clear_unavailable(db: sqlite3.Connection, username: str) -> None:
-    if has_table(db, "reviewer_unavailable"):
-        db.execute("DELETE FROM reviewer_unavailable WHERE username = ?", (username,))
+def clear_unavailable(reviewers: ReviewerStore, username: str) -> None:
+    reviewers.clear_unavailable(username)

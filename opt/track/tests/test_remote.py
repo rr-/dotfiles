@@ -91,7 +91,7 @@ class WriteTests(StoreCase):
         self.assertEqual(rem.write(self.store, CFG, GITLAB, mr())[1], "same")
         _, what = rem.write(self.store, CFG, GITLAB, mr(pipeline="failed"))
         self.assertEqual(what, "changed")
-        (observe,) = self.store.events(item, ("observe",))
+        (observe,) = self.store.events.of(item, ("observe",))
         self.assertEqual(
             json.loads(observe["payload"])["changed"],
             {"pipeline": ["success", "failed"]},
@@ -214,7 +214,7 @@ class BuryTests(StoreCase):
         _, what = rem.write(self.store, CFG, GITLAB, mr(reviewers=[], head_sha="def"))
         self.assertEqual(what, "resurfaced")
         self.assertIsNone(rem.burial(self.store, item))
-        (back,) = self.store.events(item, ("resurface",))
+        (back,) = self.store.events.of(item, ("resurface",))
         self.assertEqual(
             json.loads(back["payload"])["changed"], {"head_sha": ["abc", "def"]}
         )

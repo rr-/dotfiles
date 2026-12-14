@@ -131,19 +131,9 @@ def unseen(
 
 def reviewed(store: Store, project: str | None) -> list[tuple[str, int, str, dict]]:
     """The user's git review records kept through track review-store."""
-    query = (
-        "SELECT e.id, e.at, e.payload, i.project, i.slug, i.kind AS item_kind"
-        " FROM events e LEFT JOIN items i ON i.id = e.item WHERE e.actor = 'user'"
-        " AND e.kind IN ('review_comment', 'review_reply', 'review_verdict')"
-        " AND e.key IS NULL"  # imported history is not news
-    )
-    args: tuple[str, ...] = ()
-    if project:
-        query += " AND i.project = ?"
-        args = (project,)
     found = []
     spans = review_spans(store)
-    for event in store.db.execute(query + " ORDER BY e.id", args):
+    for event in store.events.user_reviews(project):
         payload = json.loads(event["payload"])
         rec = payload.get("record", {})
         if rec.get("type") == "approval" and rec.get("path"):
@@ -171,10 +161,7 @@ def review_spans(store: Store) -> list[tuple[str, int, float]]:
     """Each git review session's repository and event ids, open to close
     (or on, while it is open)."""
     spans: dict[int, tuple[str, int, float]] = {}
-    for event in store.db.execute(
-        "SELECT id, kind, payload FROM events WHERE kind IN"
-        " ('review_opened', 'review_closed') ORDER BY id"
-    ):
+    for event in store.events.review_sessions():
         payload = json.loads(event["payload"])
         if event["kind"] == "review_opened":
             spans[event["id"]] = (payload.get("repo", ""), event["id"], float("inf"))
@@ -186,17 +173,8 @@ def review_spans(store: Store) -> list[tuple[str, int, float]]:
 def reviews_closed(store: Store, project: str | None) -> list[tuple]:
     """A git review closed: what it left, comments in one bundle, and
     whether the item moved."""
-    query = (
-        "SELECT e.id, e.at, e.payload, i.project, i.slug, i.kind AS item_kind"
-        " FROM events e LEFT JOIN items i ON i.id = e.item"
-        " WHERE e.kind = 'review_closed' AND e.key IS NULL"
-    )
-    args: tuple[str, ...] = ()
-    if project:
-        query += " AND i.project = ?"
-        args = (project,)
     found = []
-    for event in store.db.execute(query + " ORDER BY e.id", args):
+    for event in store.events.review_closes(project):
         payload = json.loads(event["payload"])
         ticket = event["slug"] if event["item_kind"] == "ticket" else ""
         where = f"{event['project']}/{ticket}" if ticket else event["project"] or ""
@@ -220,17 +198,8 @@ def reviews_closed(store: Store, project: str | None) -> list[tuple]:
 def moved(store: Store, since: str, project: str | None) -> list[tuple]:
     """The user's own state moves on items (the live view, a review's
     approval), so an agent never asks for what the user already did."""
-    query = (
-        "SELECT e.id, e.at, e.payload, i.project, i.slug, i.kind AS item_kind"
-        " FROM events e JOIN items i ON i.id = e.item WHERE e.kind = 'status'"
-        " AND e.actor = 'user' AND e.key IS NULL AND e.at >= ?"
-    )
-    args: tuple[str, ...] = (since,)
-    if project:
-        query += " AND i.project = ?"
-        args += (project,)
     found = []
-    for event in store.db.execute(query + " ORDER BY e.id", args):
+    for event in store.events.user_moves(since, project):
         payload = json.loads(event["payload"])
         ticket = event["slug"] if event["item_kind"] == "ticket" else ""
         line = {
@@ -252,16 +221,8 @@ def moved(store: Store, since: str, project: str | None) -> list[tuple]:
 def handed(store: Store, since: str, project: str | None) -> list[tuple]:
     """Projects handed from one agent to another: the new owner hears it
     with the project's news, the previous one is told it left them."""
-    query = (
-        "SELECT e.id, e.at, e.actor, e.payload, i.slug FROM events e"
-        " JOIN items i ON i.id = e.item WHERE e.kind = 'owner' AND e.at >= ?"
-    )
-    args: tuple[str, ...] = (since,)
-    if project:
-        query += " AND i.slug = ?"
-        args += (project,)
     found = []
-    for event in store.db.execute(query + " ORDER BY e.id", args):
+    for event in store.events.owner_changes(since, project):
         payload = json.loads(event["payload"])
         line = {
             "type": "owner",
@@ -283,11 +244,7 @@ def observed(store: Store, since: str, project: str | None) -> list[tuple]:
 
     links = None
     found = []
-    for event in store.db.execute(
-        "SELECT e.id, e.at, e.payload, e.item FROM events e WHERE"
-        " e.kind = 'observe' AND e.key IS NULL AND e.at >= ? ORDER BY e.id",
-        (since,),
-    ):
+    for event in store.events.observations(since):
         changed = {
             name: change
             for name, change in json.loads(event["payload"]).get("changed", {}).items()

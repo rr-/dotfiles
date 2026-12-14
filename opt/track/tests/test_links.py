@@ -74,11 +74,11 @@ class LinksTests(StoreCase):
 
     def test_a_handed_off_branch_links_its_pr(self) -> None:
         solo = self.store.item_id("oth", "solo")
-        self.store.link(solo, "kuu/odd-name", "branch")
+        self.store.links.add(solo, "kuu/odd-name", "branch")
         rem.write(self.store, CFG, GITLAB, mr(7, source_branch="kuu/odd-name"))
         self.assertEqual(links.main(links.of(self.store, solo)).url, URL + "7")
         # A default branch names no ticket.
-        self.store.link(solo, "main", "branch")
+        self.store.links.add(solo, "main", "branch")
         rem.write(self.store, CFG, GITLAB, mr(8, source_branch="main"))
         self.assertNotIn(URL + "8", [u for _, u in self.urls(solo)])
 
