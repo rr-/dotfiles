@@ -682,11 +682,13 @@ def landed(  # type: ignore[no-untyped-def]
     holding no commit its target lacks (git cherry, for one merged by
     rebase or squash). A ticket landing as a chain of pull requests,
     opened one by one, stays until the last one is in. When git cannot
-    tell, it stays for its agent to mark."""
+    tell, it stays for its agent to mark. One ticket that cannot be set
+    never keeps the rest from landing: they land, then it raises."""
     from . import changes
 
     links = graph(store)
-    moved = []
+    moved: list[str] = []
+    failed: list[str] = []
     for row in store.items.ongoing_local():
         mrs = [
             found
@@ -718,6 +720,7 @@ def landed(  # type: ignore[no-untyped-def]
         ):
             continue
         merged = ", ".join(sorted(label(mr) for mr in mrs if mr["state"] == "merged"))
+        key = f"{row['project']}/{row['slug']}"
         actor = store.actor
         store.actor = "forge"
         try:
@@ -726,7 +729,13 @@ def landed(  # type: ignore[no-untyped-def]
                 changes.set_status(
                     store, plan, row["slug"], "done", "", f"landed: {merged} merged"
                 )
+        except Exception as error:  # the next pass tries it again
+            failed.append(f"{key}: {error}")
+            continue
         finally:
             store.actor = actor
-        moved.append(f"{row['project']}/{row['slug']}")
+        moved.append(key)
+    if failed:
+        said = f"landed {', '.join(moved)}; " if moved else ""
+        raise TrackError(f"{said}not landed: {'; '.join(failed)}")
     return moved

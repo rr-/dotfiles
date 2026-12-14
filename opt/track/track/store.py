@@ -1919,9 +1919,13 @@ class ItemStore(Table):
         ).fetchall()
 
     def ongoing_local(self) -> list[sqlite3.Row]:
+        """Local leaf tickets in a live state. A group's stored state is
+        derived from its leaves (v11), so groups are left out."""
         return self.db.execute(
             "SELECT * FROM items WHERE source = 'local' AND kind = 'ticket'"
             " AND state IN ('user', 'agent', 'other') AND deleted IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM items AS child"
+            " WHERE child.parent = items.id AND child.deleted IS NULL)"
         ).fetchall()
 
     def add_remote(

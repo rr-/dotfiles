@@ -5,8 +5,10 @@ from __future__ import annotations
 import dataclasses
 import json
 
+import pytest
+
 from support import StoreCase, seed
-from track import config, tree
+from track import changes, config, tree
 from track import remote as rem
 from track import state as states
 from track.connectors import RemoteItem
@@ -545,6 +547,50 @@ def test_a_branch_past_its_merged_head_waits(store) -> None:
         == []
     )
     assert status() == "agent"
+
+
+GROUP_PLAN = (
+    "# oth\n\n| id | parent | item | size | status | reason |\n"
+    "|---|---|---|---|---|---|\n| g | | G | M | todo | |\n"
+    "| t | g | T | M | agent | land |\n| u | g | U | M | agent | land |\n"
+)
+
+
+def test_a_group_on_a_merged_pr_never_stops_its_leaves_landing(store) -> None:
+    # th09/characters, a group, shared pr/characters with #645: since
+    # v11 stores a group's derived state it was taken for a ticket to
+    # land, set_status refused it, and no ticket after it landed.
+    seed(store, "oth", GROUP_PLAN, ["/repo"])
+    store.db.execute("UPDATE items SET identity = 'nordhealth'")
+    for iid, branch in ((1, "pr/g"), (2, "pr/t"), (3, "pr/u")):
+        rem.write(store, CFG, GITLAB, mr(iid, source_branch=branch, state="merged"))
+    assert rem.landed(store, cherry=lambda repo, branch, target: 0) == [
+        "oth/t",
+        "oth/u",
+    ]
+    plan = store.load("oth")
+    assert [plan.row(t)["status"] for t in ("t", "u")] == ["done", "done"]
+
+
+def test_one_ticket_that_cannot_land_never_keeps_the_rest(store, monkeypatch) -> None:
+    seed(store, "oth", GROUP_PLAN, ["/repo"])
+    store.db.execute("UPDATE items SET identity = 'nordhealth'")
+    for iid, branch in ((2, "pr/t"), (3, "pr/u")):
+        rem.write(store, CFG, GITLAB, mr(iid, source_branch=branch, state="merged"))
+    set_status = changes.set_status
+
+    def refuse_t(store, plan, ticket, *rest):  # type: ignore[no-untyped-def]
+        if ticket == "t":
+            raise TrackError("t: refused")
+        return set_status(store, plan, ticket, *rest)
+
+    monkeypatch.setattr(changes, "set_status", refuse_t)
+    with pytest.raises(
+        TrackError, match=r"landed oth/u; not landed: oth/t: t: refused"
+    ):
+        rem.landed(store, cherry=lambda repo, branch, target: 0)
+    plan = store.load("oth")
+    assert [plan.row(t)["status"] for t in ("t", "u")] == ["agent", "done"]
 
 
 def test_within_asks_git_whether_the_branch_is_behind_the_head(tmp_path) -> None:
