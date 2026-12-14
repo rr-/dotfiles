@@ -237,3 +237,90 @@ def test_a_write_that_did_not_follow_is_caught_and_mended(world: World) -> None:
     changes.note(store, store.load("demo"), "a", "next", "Notes")
     assert states.stored(store, cfg)
     assert_current(world)
+
+
+# What a follow must reach besides the items a write touched
+
+
+def test_a_ticket_arriving_takes_the_tickets_that_name_it_parent(world: World) -> None:
+    store = world.store
+    child, _ = rem.write(store, CFG, LINEAR, ticket("ENT-8", parent="ENT-9"))
+    assert_current(world)
+    parent, _ = rem.write(store, CFG, LINEAR, ticket("ENT-9"))
+    assert store.item(child)["up_item"] == parent
+    assert_current(world)
+
+
+def test_a_deleted_parent_lets_what_was_under_it_climb(world: World) -> None:
+    store = world.store
+    rem.write(store, CFG, LINEAR, ticket("ENT-8", parent="ENT-9"))
+    parent, _ = rem.write(store, CFG, LINEAR, ticket("ENT-9"))
+    b = store.item_id("demo", "b")
+    for item in (parent, b):
+        with store.atomic():
+            store.db.execute(
+                "UPDATE items SET deleted = '2026-12-14T12:00:00' WHERE id = ?", (item,)
+            )
+        assert_current(world)
+    with store.atomic():
+        store.db.execute("UPDATE items SET deleted = NULL WHERE id = ?", (b,))
+    assert_current(world)
+
+
+def test_nesting_and_retiring_a_project_follow(world: World) -> None:
+    store = world.store
+    rem.link(store, "group/repo!12", "demo/a")
+    changes.new_project(store, "outer", [])
+    assert_current(world)
+    with store.atomic():
+        store.db.execute(
+            "UPDATE items SET parent = ? WHERE kind = 'project' AND slug = 'demo'",
+            (store.item_id("outer", ""),),
+        )
+    assert_current(world)
+    changes.retire(store, "outer")
+    assert_current(world)
+    changes.revive(store, "outer")
+    assert_current(world)
+
+
+def test_an_unlinked_change_request_stays_unlinked_through_a_sync(world: World) -> None:
+    store = world.store
+    rem.unlink(store, "group/repo!12", "ENT-4391")
+    assert_current(world)
+    rem.write(store, CFG, GITLAB, mr(state="merged"))
+    assert world.ticket not in rem.find_graph(store).of(world.mr)
+    assert_current(world)
+
+
+def test_a_move_carries_what_sits_below(world: World) -> None:
+    store = world.store
+    changes.move_under(store, "ENT-4391", "demo/c")
+    assert_current(world)
+    changes.new_project(store, "other", [])
+    changes.move_under(store, "demo/b", "other")
+    assert store.item(world.mr)["routed"] == "other"
+    assert_current(world)
+
+
+def test_a_group_follows_a_child_leaving_it(world: World) -> None:
+    # Written to the row alone: the plan's save would touch the group too.
+    store = world.store
+    with store.atomic():
+        store.db.execute(
+            "UPDATE items SET parent = ? WHERE id = ?",
+            (store.item_id("demo", "a"), store.item_id("demo", "c")),
+        )
+    assert_current(world)
+
+
+def test_a_leaf_s_thread_rolls_up_to_its_group_and_project(world: World) -> None:
+    store = world.store
+    changes.set_status(store, store.load("demo"), "a", "todo", "", "")
+    messages.post(store, store.item_id("demo", "c"), "over to you")
+    assert_current(world)
+
+
+def test_a_change_request_s_thread_reaches_its_ticket(world: World) -> None:
+    messages.post(world.store, world.mr, "over to you")
+    assert_current(world)

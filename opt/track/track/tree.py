@@ -205,6 +205,105 @@ class Parents:
         return sum(isinstance(a, int) for a in self.ancestors(item))
 
 
+class Rows:
+    """Items read by id on first use, deleted ones too; in, [] and get
+    see the live ones, as Parents.rows holds them."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.read: dict[int, sqlite3.Row | None] = {}
+
+    def any(self, item: int) -> sqlite3.Row | None:
+        if item not in self.read:
+            self.read[item] = self.store.item(item)
+        return self.read[item]
+
+    def get(self, item: Any, default: Any = None) -> Any:
+        row = self.any(item) if isinstance(item, int) else None
+        return row if row is not None and row["deleted"] is None else default
+
+    def __contains__(self, item: object) -> bool:
+        return self.get(item) is not None
+
+    def __getitem__(self, item: int) -> sqlite3.Row:
+        row = self.get(item)
+        if row is None:
+            raise KeyError(item)
+        return row
+
+
+class Column:
+    """One column of Rows, for any item, None for one never stored."""
+
+    def __init__(self, rows: Rows, name: str) -> None:
+        self.rows, self.name = rows, name
+
+    def get(self, item: Any, default: Any = None) -> Any:
+        row = self.rows.any(item) if isinstance(item, int) else None
+        return row[self.name] if row is not None else default
+
+
+class Keys:
+    """Parents.keys, looked up when asked."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def get(self, key: tuple[str, str], default: Any = None) -> Any:
+        found = self.store.items.key_id(*key) if key[1] else None
+        return default if found is None else found
+
+
+class Placed:
+    """Parents.placed, looked up when asked."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def get(self, item: int, default: Any = None) -> Any:
+        events = self.store.events.placed([item])
+        if not events:
+            return default
+        return json.loads(events[-1]["payload"]).get("under")
+
+
+class Around(Parents):
+    """Parents for a write's follow (derive.py): works out only the items
+    named, which hold every item whose place may have moved, and reads any
+    other's as stored; reads rows, keys and placings only as a walk needs
+    them."""
+
+    def __init__(
+        self,
+        store: Store,
+        cfg: Config,
+        links: rem.Graph,
+        items: set[int],
+        rows: Rows | None = None,
+    ) -> None:
+        self.store, self.cfg = store, cfg
+        self.given = links
+        self.items = items
+        self.rows = rows or Rows(store)  # type: ignore[assignment]
+        self.up_column = Column(self.rows, "parent")  # type: ignore[assignment]
+        self.keys = Keys(store)  # type: ignore[assignment]
+        self.projects = {r["project"]: r["id"] for r in store.items.projects()}
+        self.placed = Placed(store)  # type: ignore[assignment]
+        self.found = {}
+        self.placement = {}
+
+    def of(self, item: int) -> Up:
+        if item not in self.found:
+            row = self.rows.get(item)
+            if item in self.items or row is None or row["tab"] is None:
+                self.found[item] = self.work_out(item)
+            elif row["up_item"] is not None:
+                self.found[item] = row["up_item"]
+            else:
+                self.found[item] = row["up_heading"]
+        return self.found[item]
+
+
 @dataclass(frozen=True)
 class Node:
     """One row: a ticket or a change request, depth levels below its

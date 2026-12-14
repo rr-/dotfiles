@@ -507,7 +507,9 @@ def work_out_remote(
         ]
         targets = ids
     events = rem.history(store, [r["id"] for r in found])
-    waits = messages.find_waiting(store)
+    waits = messages.find_waiting(
+        store, None if ids is None else [r["id"] for r in found]
+    )
     by_id = {r["id"]: r for r in found}
     states: dict[int, State] = {}
     out: dict[int, tuple[State, bool, str]] = {}

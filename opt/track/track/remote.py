@@ -354,6 +354,62 @@ class Graph:
         return frozenset((a, b)) in self.manual
 
 
+class Near(Graph):
+    """The links of only the items asked about, each read when first asked
+    and resolved as find_graph would: a write's follow (derive.py) reads
+    what touches the items it touched, not every link."""
+
+    def __init__(self, store: Store) -> None:
+        super().__init__({})
+        self.store = store
+        self.loaded: set[int] = set()
+        self.named: dict[str, int | None] = {}
+
+    def of(self, item: int) -> set[int]:
+        self.load(item)
+        return self.pairs.get(item, set())
+
+    def by_hand(self, a: int, b: int) -> bool:
+        self.load(a)
+        return super().by_hand(a, b)
+
+    def item_of(self, ref: str) -> int | None:
+        """The item a ref names, as find_graph's index has it."""
+        if ref not in self.named:
+            self.named[ref] = self.store.items.ref_id(ref)
+        return self.named[ref]
+
+    def load(self, item: int) -> None:
+        if item in self.loaded:
+            return
+        self.loaded.add(item)
+        row = self.store.item(item)
+        mine = []
+        if (
+            row is not None
+            and row["deleted"] is None
+            and row["kind"] in ("ticket", "mr")
+        ):
+            mine = [r for r in refs(row) if self.item_of(r) == item]
+        found: set[int] = set()
+        unlinked: set[int] = set()
+        for link in self.store.links.touching(item, mine):
+            if link["item"] == item:
+                other = self.item_of(link["other"])
+            else:
+                other = link["item"]
+            if other is None or other == item:
+                continue
+            if link["via"] == "unlinked":
+                unlinked.add(other)
+            else:
+                found.add(other)
+                if link["via"] == "manual":
+                    self.manual.add(frozenset((item, other)))
+        if found - unlinked:
+            self.pairs[item] = found - unlinked
+
+
 def graph(store: Store) -> Graph:
     return store.memo("graph", lambda: find_graph(store))
 

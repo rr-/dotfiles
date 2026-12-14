@@ -36,7 +36,7 @@ from .markdown import (
 )
 from .model import Plan, Row, TrackError, Word
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 DEFAULT_HEADER = ["id", "parent", "item", "size", "status"]
 # Row columns the items table holds itself; any other goes to extra.
 COLUMN_FIELDS = {
@@ -274,6 +274,27 @@ DERIVED_COLUMNS = (
     ("linked", "TEXT"),
     ("buried", "INTEGER"),
 )
+# The ref a synced item's URL gives a link (remote.refs, clean_url).
+URL = "json_extract(remote, '$.url')"
+URL_REF = (
+    f"rtrim(CASE WHEN instr({URL}, '#') > 0"
+    f" THEN substr({URL}, 1, instr({URL}, '#') - 1) ELSE {URL} END, '/')"
+)
+REMOTE_PARENT = "json_extract(remote, '$.parent')"
+PLACED_UNDER = "json_extract(payload, '$.under')"
+# Version 12: what a write's follow (derive.py) looks up instead of
+# reading every row: the items a link's ref names, the items under one as
+# stored, a synced ticket's parent key, and what was placed under an item.
+MIGRATE_DERIVE = (
+    "CREATE INDEX IF NOT EXISTS items_key ON items(ext_key)",
+    f"CREATE INDEX IF NOT EXISTS items_url ON items({URL_REF})"
+    " WHERE kind IN ('ticket', 'mr') AND source != 'local'",
+    f"CREATE INDEX IF NOT EXISTS items_remote_parent ON items(source, {REMOTE_PARENT})"
+    " WHERE kind = 'ticket' AND source != 'local'",
+    "CREATE INDEX IF NOT EXISTS items_up ON items(up_item)",
+    f"CREATE INDEX IF NOT EXISTS events_under ON events({PLACED_UNDER})"
+    " WHERE kind = 'place'",
+)
 # A remote payload as a look shows it: only what its rows draw.
 SHOWN_REMOTE = ("ref", "url", "project", "target", "pipeline", "approvals")
 
@@ -286,18 +307,44 @@ CREATE TEMP TABLE IF NOT EXISTS touched (
     item    INTEGER,
     project TEXT,
     ref     TEXT,             -- what a link names
-    kind    TEXT              -- item, link, thread, or the event's kind
+    -- item (its row), row (a column a place follows from), child (it was
+    -- a changed row's parent), project (a project's name, nesting or
+    -- retiring), link, thread, or an event's kind
+    kind    TEXT
 );
 CREATE TEMP TRIGGER IF NOT EXISTS touch_item_add AFTER INSERT ON main.items
-BEGIN INSERT INTO touched VALUES (NEW.id, NEW.project, NULL, 'item'); END;
+BEGIN
+    INSERT INTO touched VALUES (NEW.id, NEW.project, NULL, 'item');
+    INSERT INTO touched VALUES (NEW.id, NULL, NULL, 'row');
+    INSERT INTO touched SELECT NULL, NULL, NULL, 'project' WHERE NEW.kind = 'project';
+END;
 CREATE TEMP TRIGGER IF NOT EXISTS touch_item_change AFTER UPDATE ON main.items
 WHEN NOT EXISTS (SELECT 1 FROM temp.deriving)
 BEGIN
     INSERT INTO touched VALUES (NEW.id, NEW.project, NULL, 'item');
     INSERT INTO touched VALUES (NULL, OLD.project, NULL, 'item');
+    INSERT INTO touched SELECT NEW.id, NULL, NULL, 'row'
+    WHERE OLD.parent IS NOT NEW.parent OR OLD.project IS NOT NEW.project
+        OR OLD.kind IS NOT NEW.kind OR OLD.source IS NOT NEW.source
+        OR OLD.slug IS NOT NEW.slug OR OLD.ext_key IS NOT NEW.ext_key
+        OR OLD.remote IS NOT NEW.remote OR OLD.identity IS NOT NEW.identity
+        OR OLD.deleted IS NOT NEW.deleted;
+    INSERT INTO touched SELECT OLD.parent, NULL, NULL, 'child'
+    WHERE OLD.parent IS NOT NULL AND (OLD.parent IS NOT NEW.parent
+        OR OLD.project IS NOT NEW.project OR OLD.deleted IS NOT NEW.deleted);
+    INSERT INTO touched SELECT NULL, NULL, NULL, 'project'
+    WHERE 'project' IN (OLD.kind, NEW.kind) AND (OLD.kind IS NOT NEW.kind
+        OR OLD.slug IS NOT NEW.slug OR OLD.parent IS NOT NEW.parent
+        OR OLD.state IS NOT NEW.state OR OLD.reason IS NOT NEW.reason
+        OR OLD.deleted IS NOT NEW.deleted);
 END;
 CREATE TEMP TRIGGER IF NOT EXISTS touch_item_drop AFTER DELETE ON main.items
-BEGIN INSERT INTO touched VALUES (NULL, OLD.project, NULL, 'item'); END;
+BEGIN
+    INSERT INTO touched VALUES (OLD.id, OLD.project, NULL, 'item');
+    INSERT INTO touched VALUES (OLD.id, NULL, NULL, 'row');
+    INSERT INTO touched VALUES (OLD.parent, NULL, NULL, 'child');
+    INSERT INTO touched SELECT NULL, NULL, NULL, 'project' WHERE OLD.kind = 'project';
+END;
 CREATE TEMP TRIGGER IF NOT EXISTS touch_event AFTER INSERT ON main.events
 BEGIN INSERT INTO touched VALUES (NEW.item, NULL, NULL, NEW.kind); END;
 CREATE TEMP TRIGGER IF NOT EXISTS touch_link_add AFTER INSERT ON main.links
@@ -334,6 +381,14 @@ BEGIN
     SELECT item, NULL, NULL, 'thread' FROM threads WHERE id = OLD.thread;
 END;
 """
+
+
+def among_items(column: str, items: list[int] | None) -> tuple[str, list[int]]:
+    """A query's AND clause keeping the rows whose column is one of the
+    items, and its arguments; nothing when items is None."""
+    if items is None:
+        return "", []
+    return f" AND {column} IN ({','.join('?' * len(items))})", list(items)
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -476,6 +531,7 @@ class SqliteStore:
                             )
                     self.db.execute("PRAGMA user_version=11")
             # Filled by the first write, which finds no config fingerprint.
+        self.step(12, MIGRATE_DERIVE)
 
     def migrate_9(self) -> None:
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(links)")}
@@ -545,16 +601,19 @@ class SqliteStore:
         follow yet."""
         return self.db.in_transaction and self.touched_any()
 
-    def take_touched(self) -> tuple[set[int], set[str], set[str], set[str]]:
-        """What this connection's writes touched since the last take:
-        items, projects, link refs, and the kinds of write."""
-        items: set[int] = set()
+    def take_touched(
+        self,
+    ) -> tuple[dict[int, set[str]], set[str], set[str], set[str]]:
+        """What this connection's writes touched since the last take: items
+        with the kinds of write each took, projects, link refs, and every
+        kind of write."""
+        items: dict[int, set[str]] = {}
         projects: set[str] = set()
         refs: set[str] = set()
         kinds: set[str] = set()
         for item, project, ref, kind in self.db.execute("SELECT * FROM touched"):
             if item is not None:
-                items.add(item)
+                items.setdefault(item, set()).add(kind)
             if project:
                 projects.add(project)
             if ref:
@@ -1240,20 +1299,26 @@ class SqliteStore:
             thread=tuple(Message(m["author"], m["text"], m["at"]) for m in messages),
         )
 
-    def decisions(self, name: str) -> list[Decision]:
-        """A project's decisions in the order they were asked."""
+    def decisions(self, name: str, slugs: list[str] | None = None) -> list[Decision]:
+        """A project's decisions in the order they were asked; with slugs,
+        only the project's own and those on the tickets with those ids."""
+        among, args = "", []
+        if slugs is not None:
+            marks = ",".join("?" * len(slugs))
+            among = f" AND (i.kind != 'ticket' OR i.slug IN ({marks}))"
+            args = list(slugs)
         found = self.db.execute(
             "SELECT t.*, i.slug, i.kind AS item_kind, i.project FROM threads t"
             " JOIN items i ON i.id = t.item"
-            " WHERE i.project = ? AND t.kind = 'decision' ORDER BY t.num",
-            (name,),
+            f" WHERE i.project = ? AND t.kind = 'decision'{among} ORDER BY t.num",
+            (name, *args),
         ).fetchall()
         said: dict[int, list[sqlite3.Row]] = {}
         for m in self.db.execute(
             "SELECT m.thread, m.author, m.text, m.at FROM messages m"
             " JOIN threads t ON t.id = m.thread JOIN items i ON i.id = t.item"
-            " WHERE i.project = ? AND t.kind = 'decision' ORDER BY m.at, m.id",
-            (name,),
+            f" WHERE i.project = ? AND t.kind = 'decision'{among} ORDER BY m.at, m.id",
+            (name, *args),
         ):
             said.setdefault(m["thread"], []).append(m)
         return [
@@ -1477,11 +1542,12 @@ class ItemStore(Table):
 
     def set_placements(self, found: dict[int, tuple]) -> None:
         """Stores worked-out placements that differ from the stored ones."""
-        old = {
-            r["id"]: tuple(r[c] for c in PLACE_COLUMNS)
-            for r in self.placements()
-            if r["tab"] is not None
-        }
+        rows = self.chunked(
+            f"SELECT id, {', '.join(PLACE_COLUMNS)} FROM items"
+            " WHERE tab IS NOT NULL AND id IN ({})",
+            sorted(found),
+        )
+        old = {r["id"]: tuple(r[c] for c in PLACE_COLUMNS) for r in rows}
         self.set_derived(PLACE_COLUMNS, found, old)
 
     def set_derived(
@@ -1542,7 +1608,7 @@ class ItemStore(Table):
     def projects(self) -> list[sqlite3.Row]:
         """Every live project's row, without its plan prose, by name."""
         return self.db.execute(
-            "SELECT id, slug, parent, identity, owner, state, reason, repos"
+            "SELECT id, project, slug, parent, identity, owner, state, reason, repos"
             " FROM items WHERE kind = 'project' AND deleted IS NULL ORDER BY slug"
         ).fetchall()
 
@@ -1663,6 +1729,97 @@ class ItemStore(Table):
                 f"SELECT * FROM items WHERE id IN ({marks}) ORDER BY id", chunk
             ).fetchall()
         return found
+
+    # What a write's follow (derive.py) looks up
+
+    LIVE_REF = (
+        "SELECT min(id) FROM items WHERE kind IN ('ticket', 'mr')"
+        " AND deleted IS NULL AND "
+    )
+
+    def ref_id(self, ref: str) -> int | None:
+        """The live item a link's ref (remote.refs) names; the lowest id
+        when several give the same ref, as remote.find_graph has it."""
+        how, _, value = ref.partition(":")
+        remote = self.LIVE_REF + "source != 'local' AND "
+        local = self.LIVE_REF + "source = 'local' AND "
+        found: list[int | None] = []
+        if how == "key":
+            found.append(
+                self.db.execute(remote + "ext_key = ?", (value,)).fetchone()[0]
+            )
+        elif how == "url":
+            found.append(
+                self.db.execute(
+                    remote + f"{URL_REF} = ? AND {URL} != ''", (value,)
+                ).fetchone()[0]
+            )
+        elif how == "local":
+            # Either side of any slash may hold one: try each split.
+            for at in [i for i, c in enumerate(value) if c == "/"]:
+                found.append(
+                    self.db.execute(
+                        local + "project = ? AND slug = ?",
+                        (value[:at], value[at + 1 :]),
+                    ).fetchone()[0]
+                )
+        elif how == "item" and value.isdigit():
+            found.append(self.db.execute(local + "id = ?", (int(value),)).fetchone()[0])
+        return min((f for f in found if f is not None), default=None)
+
+    def key_id(self, source: str, key: str) -> int | None:
+        """The live ticket or change request with the key; the newest of
+        several, as tree.Parents keys them."""
+        return self.db.execute(
+            "SELECT max(id) FROM items WHERE source = ? AND ext_key = ?"
+            " AND deleted IS NULL AND kind IN ('ticket', 'mr')",
+            (source, key),
+        ).fetchone()[0]
+
+    def below(self, ids: set[int]) -> set[int]:
+        """The live items under those, at any depth, as stored (up_item)."""
+        marks = ",".join("?" * len(ids))
+        return {
+            r[0]
+            for r in self.db.execute(
+                "WITH RECURSIVE down(id) AS (SELECT id FROM items"
+                f" WHERE up_item IN ({marks}) UNION SELECT i.id FROM items i"
+                " JOIN down ON i.up_item = down.id)"
+                " SELECT id FROM items WHERE id IN down AND deleted IS NULL",
+                sorted(ids),
+            )
+        }
+
+    def by_parent(self, ids: set[int]) -> set[int]:
+        """The live items whose parent column names one of those."""
+        rows = self.chunked(
+            "SELECT id FROM items WHERE parent IN ({}) AND deleted IS NULL",
+            sorted(ids),
+        )
+        return {r[0] for r in rows}
+
+    def remote_children(self, source: str, keys: list[str]) -> set[int]:
+        """The live synced tickets whose remote parent is one of the keys."""
+        marks = ",".join("?" * len(keys))
+        return {
+            r[0]
+            for r in self.db.execute(
+                "SELECT id FROM items WHERE kind = 'ticket' AND source != 'local'"
+                f" AND source = ? AND {REMOTE_PARENT} IN ({marks})"
+                " AND deleted IS NULL",
+                (source, *keys),
+            )
+        }
+
+    def plan_rows(self, project: str) -> list[sqlite3.Row]:
+        """A plan's tickets as its states roll up: each one's parent, its
+        own columns and stored state, in plan order (ticket_rows)."""
+        return self.db.execute(
+            "SELECT id, parent, slug, state, reason, why,"
+            f" {', '.join(STATE_COLUMNS)} FROM items WHERE kind = 'ticket'"
+            " AND project = ? AND deleted IS NULL ORDER BY pos, id",
+            (project,),
+        ).fetchall()
 
     def every(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM items").fetchall()
@@ -1992,19 +2149,25 @@ class EventStore(Table):
             (since,),
         ).fetchall()
 
-    def last_landings(self) -> list[sqlite3.Row]:
-        """When each item's review last closed with every commit approved."""
+    def last_landings(self, items: list[int] | None = None) -> list[sqlite3.Row]:
+        """When each item's review (of those items if given) last closed with
+        every commit approved."""
+        among, args = among_items("item", items)
         return self.db.execute(
             "SELECT item, MAX(at) FROM events WHERE kind = 'review_closed'"
-            " AND json_extract(payload, '$.outcome') = 'land' GROUP BY item"
+            f" AND json_extract(payload, '$.outcome') = 'land'{among} GROUP BY item",
+            args,
         ).fetchall()
 
-    def last_closes(self) -> list[sqlite3.Row]:
-        """Each item's last review close: item, time and verdicts."""
+    def last_closes(self, items: list[int] | None = None) -> list[sqlite3.Row]:
+        """Each item's last review close (of those items if given): item,
+        time and verdicts."""
+        among, args = among_items("item", items)
         return self.db.execute(
             "SELECT e.item, e.at, json_extract(e.payload, '$.verdicts') FROM events e"
             " WHERE e.id IN (SELECT MAX(id) FROM events WHERE kind = 'review_closed'"
-            " GROUP BY item)"
+            f"{among} GROUP BY item)",
+            args,
         ).fetchall()
 
     def last_burial(self, item: int) -> sqlite3.Row | None:
@@ -2110,20 +2273,35 @@ class EventStore(Table):
     def newest(self) -> int:
         return self.db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
 
-    def placed(self) -> list[sqlite3.Row]:
+    def placed(self, items: list[int] | None = None) -> list[sqlite3.Row]:
+        """Every placing by hand, of those items if given, oldest first."""
+        among, args = among_items("item", items)
         return self.db.execute(
-            "SELECT item, payload FROM events WHERE kind = 'place' ORDER BY id"
+            f"SELECT item, payload FROM events WHERE kind = 'place'{among} ORDER BY id",
+            args,
         ).fetchall()
 
-    def moved_at(self, project: str) -> dict[int, str]:
-        """When each item of the project last moved, news-wise."""
+    def placed_under(self, items: list[int]) -> set[int]:
+        """The items ever placed by hand under one of those."""
+        among, args = among_items(PLACED_UNDER, items)
+        return {
+            r[0]
+            for r in self.db.execute(
+                f"SELECT item FROM events WHERE kind = 'place'{among}", args
+            )
+        }
+
+    def moved_at(self, project: str, items: list[int] | None = None) -> dict[int, str]:
+        """When each item of the project (of those items if given) last
+        moved, news-wise."""
+        among, args = among_items("e.item", items)
         return {
             row[0]: row[1]
             for row in self.db.execute(
                 "SELECT e.item, MAX(e.at) FROM events e JOIN items i ON i.id = e.item"
                 " WHERE i.project = ? AND e.kind IN ('status', 'handoff', 'add',"
-                " 'edit', 'ask', 'reply', 'message') GROUP BY e.item",
-                (project,),
+                f" 'edit', 'ask', 'reply', 'message'){among} GROUP BY e.item",
+                (project, *args),
             )
         }
 
@@ -2154,6 +2332,17 @@ class LinkStore(Table):
                 f"DELETE FROM links WHERE item = ? AND via IN ({','.join('?' * len(vias))})",
                 (item, *vias),
             )
+
+    def touching(self, item: int, refs: list[str]) -> list[sqlite3.Row]:
+        """The links but a branch's an item holds, and those naming it by one
+        of its refs."""
+        marks = ",".join("?" * len(refs))
+        return self.db.execute(
+            "SELECT item, other, via FROM links WHERE item = ? AND via != 'branch'"
+            " UNION SELECT item, other, via FROM links"
+            f" WHERE other IN ({marks}) AND via != 'branch'",
+            (item, *refs),
+        ).fetchall()
 
     def between(self) -> list[sqlite3.Row]:
         """Every link but a branch's: item, other and how."""
@@ -2382,30 +2571,38 @@ class ThreadStore(Table):
             "SELECT * FROM threads WHERE kind = ? AND ref = ?", (kind, ref)
         ).fetchone()
 
-    def open_of(self, kind: str, item: int | None = None) -> list[sqlite3.Row]:
-        """Open threads of the kind, of the item if given, oldest first."""
+    def open_of(
+        self, kind: str, item: int | None = None, items: list[int] | None = None
+    ) -> list[sqlite3.Row]:
+        """Open threads of the kind, of the item or items if given, oldest
+        first."""
         query = "SELECT * FROM threads WHERE kind = ? AND status = 'open'"
         args: list[Any] = [kind]
         if item is not None:
             query += " AND item = ?"
             args.append(item)
-        return self.db.execute(query + " ORDER BY id", args).fetchall()
+        among, more = among_items("item", items)
+        return self.db.execute(
+            query + among + " ORDER BY id", [*args, *more]
+        ).fetchall()
 
     def messages(self, thread: int) -> list[sqlite3.Row]:
         return self.db.execute(
             "SELECT * FROM messages WHERE thread = ? ORDER BY at, id", (thread,)
         ).fetchall()
 
-    def newest_code_replies(self) -> list[sqlite3.Row]:
-        """Each open code thread's newest message: item, author, time, its
-        record and the thread's."""
+    def newest_code_replies(self, items: list[int] | None = None) -> list[sqlite3.Row]:
+        """Each open code thread's newest message (of those items' threads
+        if given): item, author, time, its record and the thread's."""
+        among, args = among_items("t.item", items)
         return self.db.execute(
             "SELECT t.item, m.author, m.at, m.record, t.record FROM threads t"
             " JOIN messages m ON m.thread = t.id"
             " WHERE t.kind = 'code' AND t.status = 'open' AND t.item IS NOT NULL"
-            " AND m.id = ("
+            f"{among} AND m.id = ("
             "  SELECT n.id FROM messages n WHERE n.thread = t.id"
-            "  ORDER BY n.at DESC, n.id DESC LIMIT 1)"
+            "  ORDER BY n.at DESC, n.id DESC LIMIT 1)",
+            args,
         ).fetchall()
 
 

@@ -93,16 +93,33 @@ fitting. Each `items` row carries what follows from the data:
 | `buried` | a bury hides it |
 
 Per-connection TEMP triggers on `items`, `events`, `links`, `threads`
-and `messages` note what each write touched: items, their projects, the
-refs links name, and the kind of write. `sessions` and claims have no
-triggers: an agent's heartbeat derives nothing. Before `atomic()`
-commits, `derive.follow` works out again every touched item, every item
-linked to one (a ticket's state follows its change requests', a change
-request's place its tickets'), every touched project whole, and each
-touched item's burial; a write that can move items (an item row, a
-link, a placing) works out every place, as one move can carry a whole
-branch. It stores only what changed. A write and its consequences
-commit together: no reader sees one without the other.
+and `messages` note what each write touched: items and the kind of
+write each took, a changed row's old parent, their projects, the refs
+links name, and whether a project's name, nesting or retiring changed.
+`sessions` and claims have no triggers: an agent's heartbeat derives
+nothing. Before `atomic()` commits, `derive.follow` works out again
+only what those can change, and reads only what that depends on:
+
+- states: each touched item and every item linked to it before or
+  after the write (a ticket's state follows its change requests', a
+  change request's `where` its tickets'), from their own rows, events
+  and threads and their linked items' rows. The links come from the
+  `links` rows that touch those items, their refs resolved through
+  indexes as a whole-graph read would, `unlinked` and `manual` included;
+- a plan: the touched tickets, then each ticket above one up to the
+  project's own state, rolled up from the stored states of the tickets
+  beside them;
+- places, after a write that can move items (an item row, a link, a
+  placing): the touched items, their linked items, what names one as
+  its parent (its row's parent, a synced ticket's parent key, a placing
+  under it), then every item below any of those as stored and every
+  change request linked to one; every other item's place is read as
+  stored. A project renamed, nested, retired or revived works out every
+  place;
+- each touched item's burial.
+
+It stores only what changed. A write and its consequences commit
+together: no reader sees one without the other.
 
 The rules come from the config too, so `meta` keeps a fingerprint of
 what the stored columns depend on there (each identity's rules, which

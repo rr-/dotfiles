@@ -172,10 +172,13 @@ def reply(store: Store, ref: str, text: str, author: str = "agent") -> dict[str,
     return {"ref": thread["ref"], "author": author, "text": text, "created": at}
 
 
-def threads(store: Store, item: int | None = None) -> list[dict[str, Any]]:
-    """Message threads, oldest first, each with its messages."""
+def threads(
+    store: Store, item: int | None = None, items: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """Message threads, of the item or items if given, oldest first, each
+    with its messages."""
     out = []
-    for t in store.threads.open_of(KIND, item):
+    for t in store.threads.open_of(KIND, item, items):
         said = [
             {"author": m["author"], "text": m["text"], "created": m["at"]}
             for m in store.threads.messages(t["id"])
@@ -196,9 +199,12 @@ def waiting(store: Store) -> dict[int, dict[str, Any]]:
     return store.memo("waiting", lambda: find_waiting(store))
 
 
-def find_waiting(store: Store) -> dict[int, dict[str, Any]]:
+def find_waiting(
+    store: Store, items: list[int] | None = None
+) -> dict[int, dict[str, Any]]:
+    """waiting, of those items only if given."""
     found: dict[int, dict[str, Any]] = {}
-    for t in threads(store):
+    for t in threads(store, None, items):
         if t["waiting"]:
             found.setdefault(t["item"], t)
     return found
@@ -220,13 +226,16 @@ def unread(store: Store) -> dict[int, tuple[int, str]]:
     return store.memo("unread", lambda: find_unread(store))
 
 
-def find_unread(store: Store) -> dict[int, tuple[int, str]]:
+def find_unread(
+    store: Store, items: list[int] | None = None
+) -> dict[int, tuple[int, str]]:
+    """unread, of those items only if given."""
     signed: dict[int, str] = {}  # the last close with every commit approved
-    for item, at in store.events.last_landings():
+    for item, at in store.events.last_landings(items):
         local = datetime.datetime.fromisoformat(at)
         signed[item] = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     shown: dict[int, tuple[str, set[str]]] = {}  # the last close's commits
-    for item, at, verdicts in store.events.last_closes():
+    for item, at, verdicts in store.events.last_closes(items):
         titles = {
             str(v.get("title") or "")
             for v in json.loads(verdicts or "[]")
@@ -237,7 +246,7 @@ def find_unread(store: Store) -> dict[int, tuple[int, str]]:
             utc = local.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             shown[item] = (utc, titles)
     found: dict[int, tuple[int, str]] = {}
-    for item, author, at, record, root in store.threads.newest_code_replies():
+    for item, author, at, record, root in store.threads.newest_code_replies(items):
         if author in USER_AUTHORS or json.loads(record or "{}").get("seen"):
             continue
         if at <= signed.get(item, ""):
