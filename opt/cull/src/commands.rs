@@ -146,7 +146,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("gg  G  5G", "first, last, jump"),
     ("f", "fullscreen"),
     ("v", "original size"),
-    ("p", "pixel peek"),
+    ("p", "pixel peek, kept by Alt+1 2 3"),
     ("Alt+1 2 3  Z", "fit, fill, original"),
     ("+  -", "zoom"),
     ("H J K L  Ctrl+hjkl", "pan"),
