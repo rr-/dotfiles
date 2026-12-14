@@ -55,6 +55,9 @@ set vifminfo=dhistory,savedirs,chistory,state,tui,shistory,phistory,fhistory,dir
 " how to report time
 set timefmt=%Y-%m-%d\ %H:%M
 
+" show the size and the modification time beside each name
+set viewcolumns=-{name}..,8{size}.,17{mtime}
+
 " -----------------------------------------------------------------------------
 " basic searching
 " show list of matches on tab completion in command-line mode
@@ -153,6 +156,11 @@ nnoremap gn :tabnew<cr>
 
 " Open console in current directory
 nnoremap -t :!wezterm start &<cr>
+
+" Sort by name, by size (largest first) or by mtime (newest first)
+nnoremap -n :set sort=+name<cr>
+nnoremap -s :set sort=-size<cr>
+nnoremap -m :set sort=-mtime<cr>
 
 " Toggle wrap setting on ,w key
 nnoremap -w :set wrap!<cr>
