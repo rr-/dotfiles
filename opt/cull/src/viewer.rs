@@ -247,11 +247,8 @@ pub fn run() -> Result<(), String> {
     let mut undo: Vec<(usize, PathBuf, files::Discarded)> = Vec::new();
     let mut mode = 0;
     let mut previous_view = 0;
-    let mut previous_pixel_view = 0;
-    // nearest-neighbour sampling; it outlives view changes
+    // nearest-neighbour sampling, independent of the view
     let mut pixel = false;
-    // still at the 1:1 close-up p entered, so p can go back
-    let mut peeking = false;
     let mut background = Background::Dark;
     let mut aspect = 1.0_f32;
     let (mut zoom, mut pan_x, mut pan_y, mut rotation) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f64);
@@ -402,25 +399,10 @@ pub fn run() -> Result<(), String> {
                         }
                         filters.revision += 1;
                     }
-                    Action::TogglePixel if pixel => {
-                        pixel = false;
-                        if peeking {
-                            peeking = false;
-                            mode = previous_pixel_view;
-                            zoom = 0.0;
-                            pan_x = 0.0;
-                            pan_y = 0.0;
-                            rotation = 0.0;
-                        }
-                    }
-                    Action::View(_) | Action::TogglePixel | Action::ToggleOriginal => {
+                    Action::TogglePixel => pixel = !pixel,
+                    Action::View(_) | Action::ToggleOriginal => {
                         mode = match command {
                             Action::View(value) => value,
-                            Action::TogglePixel => {
-                                pixel = true;
-                                previous_pixel_view = mode;
-                                2
-                            }
                             Action::ToggleOriginal if mode == 2 => previous_view,
                             Action::ToggleOriginal => {
                                 previous_view = mode;
@@ -428,8 +410,7 @@ pub fn run() -> Result<(), String> {
                             }
                             _ => unreachable!(),
                         };
-                        peeking = command == Action::TogglePixel;
-                        zoom = if peeking { 3.0 } else { 0.0 };
+                        zoom = 0.0;
                         pan_x = 0.0;
                         pan_y = 0.0;
                         rotation = 0.0;
@@ -589,17 +570,18 @@ pub fn run() -> Result<(), String> {
                         zoom_notice = true;
                         None
                     }
-                    Action::View(_) | Action::TogglePixel | Action::ToggleOriginal => {
-                        Some(format!(
-                            "View: {}{}",
-                            match mode {
-                                0 => "Fit",
-                                1 => "Fill",
-                                _ => "Original (1:1)",
-                            },
-                            if pixel { ", pixels" } else { "" }
-                        ))
-                    }
+                    Action::View(_) | Action::ToggleOriginal => Some(format!(
+                        "View: {}",
+                        match mode {
+                            0 => "Fit",
+                            1 => "Fill",
+                            _ => "Original (1:1)",
+                        }
+                    )),
+                    Action::TogglePixel => Some(format!(
+                        "Filtering: {}",
+                        if pixel { "nearest" } else { "smooth" }
+                    )),
                     Action::Background => Some(format!("Background: {}", background.name())),
                     Action::Rotate(_) => Some(format!("Rotation: {rotation:.0}°")),
                     Action::Pan(..) => Some(format!(
