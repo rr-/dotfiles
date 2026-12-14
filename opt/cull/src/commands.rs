@@ -303,6 +303,7 @@ impl Input {
             (Navigate(delta), Some(count)) => {
                 Navigate(delta.saturating_mul(count.min(isize::MAX as usize) as isize))
             }
+            (Zoom(delta), Some(count)) => Zoom(delta * count as f32),
             (Last, Some(count)) => Jump(count.max(1) - 1),
             _ => command,
         })
@@ -347,6 +348,27 @@ pub fn from_event(event: &Event, mouse_ctrl: bool) -> Option<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_repeat_zoom() {
+        let mut input = Input::default();
+        let now = std::time::Instant::now();
+        input.key(Keycode::_2, Mod::NOMOD, false, now);
+        input.key(Keycode::_0, Mod::NOMOD, false, now);
+        assert_eq!(
+            input.key(Keycode::Equals, Mod::NOMOD, false, now),
+            Some(Zoom(0.03 * 20.0))
+        );
+        input.key(Keycode::_4, Mod::NOMOD, false, now);
+        assert_eq!(
+            input.key(Keycode::Minus, Mod::NOMOD, false, now),
+            Some(Zoom(-0.03 * 4.0))
+        );
+        assert_eq!(
+            input.key(Keycode::Equals, Mod::NOMOD, false, now),
+            Some(Zoom(0.03))
+        );
+    }
 
     #[test]
     fn vim_counts_and_jumps() {
