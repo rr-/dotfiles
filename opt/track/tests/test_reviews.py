@@ -344,6 +344,14 @@ class CloseTests(ReviewCase):
             closed["said"], "1 commit approved; not landing while you work"
         )
 
+    def test_a_busy_session_in_the_worktree_does_not_hold_a_review(self) -> None:
+        # corpus-divergences-5: the session that handed the ticket to review
+        # still sat in its worktree, mid-turn, so the approval only recorded.
+        self.session_on("working")
+        self.open()
+        self.close(COVERED)
+        self.assertEqual(self.status(), ("agent", "land", "1 commit approved"))
+
     def test_a_stale_agent_work_with_no_session_lands(self) -> None:
         with self.store.atomic():
             changes.set_status(

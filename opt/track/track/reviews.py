@@ -472,15 +472,12 @@ def reap(store: Store, lister: Any = None) -> list[str]:
 
 def being_worked(store: Store, item: int, word: str, reason: str) -> bool:
     """A worker still on the item: it is agent·work or agent·reply with a
-    session on it (or a ticket under it) alive, or such a session is
-    in the middle of a turn."""
-    sessions = store.sessions.working_under(item)
-    if any(s["status"] == "working" for s in sessions):
-        return True
-    return bool(sessions) and (word, reason) in (
-        (Word.AGENT, "work"),
-        (Word.AGENT, "reply"),
-    )
+    session on it (or a ticket under it) alive. An item handed to review
+    is the user's: a session that sits in its worktree, such as the one
+    that handed it off and moved on, does not hold back its landing."""
+    if (word, reason) not in ((Word.AGENT, "work"), (Word.AGENT, "reply")):
+        return False
+    return bool(store.sessions.working_under(item))
 
 
 def plural(n: int, noun: str) -> str:
