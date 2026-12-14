@@ -125,6 +125,30 @@ mod frame_tests {
     }
 }
 
+const USAGE: &str = r#"Usage: cull [OPTIONS] [PATH ...]
+
+Go through photos and videos full screen and sort out the keepers: mark
+them selected, send the rest to the trash, copy or move them home. Each
+PATH is an image or a directory of them; with none, cull opens the
+directory of --select, or the current one. Files are shown in natural
+order (IMG_9 before IMG_10).
+
+Options:
+  -r, --recurse          also open images in subdirectories
+  -s, --select FILE      start at FILE
+      --vifm FILE        start at FILE, in the order of the vifm that
+                         opened cull
+  -, --playlist FILE     open the files listed in FILE, one per line, in
+                         that order; - reads the list from stdin
+  -h, --help             show this help
+
+Selecting renames the file and its sidecars to NAME-SELECTED; pressing it
+again undoes that. Trashed files can be brought back with X until cull
+quits.
+
+Keys while viewing (? shows them in cull too):
+"#;
+
 pub fn run() -> Result<(), String> {
     let mut paths = Vec::new();
     let mut selected = None;
@@ -134,9 +158,15 @@ pub fn run() -> Result<(), String> {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--help" | "-h" => {
-                println!(
-                    "cull [--recurse] [--select FILE] [--playlist FILE|-] [PATH ...]\nNavigation: j/k, 10j/10k, gg first, G last, 100G jump to image 100\nView: v toggle original, p toggle pixel peek, f fullscreen, Alt+1/2/3 fit/fill/original, Z reset, +/-; HJKL pan, Alt+h/l rotate\nOverlays: c zoom overview; i image details; b filmstrip, filename and counter; B background\nCull: S or ], x trash, X undo; zs slideshow\nClipboard: yp or Ctrl+c full path; yy image bitmap\nEscape cancels a pending numeric count or key sequence; ? lists every key."
-                );
+                print!("{USAGE}");
+                let width = commands::HELP
+                    .iter()
+                    .map(|(keys, _)| keys.len())
+                    .max()
+                    .unwrap_or(0);
+                for (keys, action) in commands::HELP {
+                    println!("  {keys:width$}  {action}");
+                }
                 return Ok(());
             }
             "-r" | "--recurse" => recurse = true,
