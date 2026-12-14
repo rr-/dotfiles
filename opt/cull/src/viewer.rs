@@ -272,6 +272,8 @@ pub fn run() -> Result<(), String> {
     let mut visible = false;
     let mut dirty = true;
     let mut osd: Option<(String, Instant)> = None;
+    // the zoom notice needs the scale the next frame draws at
+    let mut zoom_notice = false;
     let mut help = false;
     let mut input = commands::Input::default();
     'app: loop {
@@ -583,7 +585,10 @@ pub fn run() -> Result<(), String> {
                     Action::Blur(_) => {
                         Some(format!("Blur: {}", if filters.blur { "on" } else { "off" }))
                     }
-                    Action::Zoom(_) => Some(format!("Zoom: {:.2}x", zoom.exp2())),
+                    Action::Zoom(_) => {
+                        zoom_notice = true;
+                        None
+                    }
                     Action::View(_) | Action::TogglePixel | Action::ToggleOriginal => {
                         Some(format!(
                             "View: {}{}",
@@ -741,6 +746,10 @@ pub fn run() -> Result<(), String> {
                 2 => 1.0,
                 _ => sx.min(sy),
             } * zoom.exp2();
+            if zoom_notice {
+                zoom_notice = false;
+                osd = Some((format!("Zoom: {:.0}%", scale * 100.0), Instant::now()));
+            }
             texture.set_scale_mode(if pixel {
                 ScaleMode::Nearest
             } else {
