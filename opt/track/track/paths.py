@@ -27,6 +27,11 @@ def backups() -> Path:
     return Path(os.environ.get("TRACK_BACKUPS", home() / "backups"))
 
 
+def derive_log() -> Path:
+    """Follows that failed: the write committed, its derived state did not."""
+    return Path(os.environ.get("TRACK_DERIVE_LOG", home() / "derive.log"))
+
+
 def tui_state() -> Path:
     """The live view's own state: folds per tab."""
     return Path(os.environ.get("TRACK_TUI_STATE", home() / "tui.json"))

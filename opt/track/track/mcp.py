@@ -16,7 +16,8 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import backup, config, mcp_remote, text
+# derive at start: a deploy under a running server never mixes versions.
+from . import backup, config, derive, mcp_remote, text  # noqa: F401
 from . import changes as rules
 from . import remote as rem
 from .here import resolve

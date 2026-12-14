@@ -4,6 +4,7 @@ scratch, and so does every view the live view reads from them."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import sqlite3
@@ -14,10 +15,11 @@ import pytest
 from test_remote import CFG, GITLAB, LINEAR, mr, ticket
 
 from support import Store, seed
-from track import changes, config, live, messages, tabs, tree
+from track import changes, config, derive, live, messages, paths, tabs, tree
 from track import remote as rem
 from track import state as states
-from track.store import DERIVED_COLUMNS
+from track import store as track_store
+from track.store import DERIVE_ERROR, DERIVED_COLUMNS
 
 PLAN = """# demo
 
@@ -237,6 +239,63 @@ def test_a_write_that_did_not_follow_is_caught_and_mended(world: World) -> None:
     changes.note(store, store.load("demo"), "a", "next", "Notes")
     assert states.stored(store, cfg)
     assert_current(world)
+
+
+def broken(monkeypatch: pytest.MonkeyPatch, strict: bool) -> None:
+    """Makes every follow fail, as a derive bug or a version mixed in under
+    a running process would, until the test sets derive.follow back."""
+
+    def follow(*args, **kwargs):
+        raise AttributeError("module 'track.remote' has no attribute 'Near'")
+
+    monkeypatch.setattr(derive, "follow", follow)
+    monkeypatch.setattr(track_store, "STRICT", strict)
+
+
+def test_a_failed_follow_keeps_the_write_and_marks_it_stale(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, cfg = world.store, config.load()
+    mended = derive.follow
+    broken(monkeypatch, strict=False)
+    before = store.events.last_id()
+    changes.note(store, store.load("demo"), "a", "kept", "Notes")
+    assert store.events.last_id() > before
+    assert not states.stored(store, cfg)
+    assert "Near" in store.sync.meta(DERIVE_ERROR)
+    assert "Near" in paths.derive_log().read_text()
+    assert "derived state stale" in live.sync_line(store, cfg, None)
+    # Fixed, the next write refreshes everything and clears the mark.
+    monkeypatch.setattr(derive, "follow", mended)
+    changes.note(store, store.load("demo"), "a", "next", "Notes")
+    assert states.stored(store, cfg)
+    assert not store.sync.meta(DERIVE_ERROR)
+    assert "stale" not in live.sync_line(store, cfg, None)
+    assert_current(world)
+
+
+def test_a_failed_follow_fails_the_write_in_strict_mode(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = world.store
+    broken(monkeypatch, strict=True)
+    before = store.events.last_id()
+    with pytest.raises(AttributeError, match="Near"):
+        changes.note(store, store.load("demo"), "a", "lost", "Notes")
+    assert store.events.last_id() == before
+    assert not store.sync.meta(DERIVE_ERROR)
+
+
+@pytest.mark.parametrize("entry", ["cli.py", "mcp.py"])
+def test_long_running_entry_points_load_derive_at_start(entry: str) -> None:
+    # Loaded later, a deploy under a running process mixes two versions.
+    tree_ = ast.parse((Path(derive.__file__).parent / entry).read_text())
+    assert any(
+        isinstance(node, ast.ImportFrom)
+        and node.level == 1
+        and any(name.name == "derive" for name in node.names)
+        for node in tree_.body
+    )
 
 
 # What a follow must reach besides the items a write touched

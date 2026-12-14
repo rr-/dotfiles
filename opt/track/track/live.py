@@ -25,7 +25,7 @@ from . import (
 from . import remote as rem
 from . import state as states
 from .model import TrackError
-from .store import Store
+from .store import DERIVE_ERROR, Store
 from .tui.model import NowLine, Snapshot, Ticket
 
 TICK = 60.0  # seconds between checks whether a background sync is due
@@ -143,8 +143,13 @@ def sync_line(store: Store, cfg: config.Config, identity: str | None) -> str:
     """synced 2m ago · nh-linear: token expired ⚠, for the header."""
     from . import sync
 
+    stale = (
+        f"derived state stale, see {paths.derive_log()} ⚠"
+        if store.sync.meta(DERIVE_ERROR)
+        else ""
+    )
     if not sync.chosen(cfg, identity):
-        return ""
+        return stale
     found = sync.status(store, cfg, identity)
     last = age(found["last_ok"])
     words = ("syncing… " if found["running"] else "") + (
@@ -152,7 +157,7 @@ def sync_line(store: Store, cfg: config.Config, identity: str | None) -> str:
     )
     for name, error in found["errors"].items():
         words += f" · {name}: {error[:60]} ⚠"
-    return words
+    return f"{words} · {stale}" if stale else words
 
 
 class Remote:

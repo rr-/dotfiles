@@ -11,12 +11,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from track import store as track_store  # noqa: E402
 from track.markdown import Notes, parse_plan  # noqa: E402
 from track.store import SqliteStore  # noqa: E402
 
 # Nothing a test runs may reach the real ~/.config/track.
 os.environ["TRACK_HOME"] = tempfile.mkdtemp(prefix="track-test-home-")
-for name in ("TRACK_DB", "TRACK_CONFIG", "TRACK_BACKUPS", "TRACK_AGENT"):
+# A follow that fails raises in tests: a derive bug fails the suite
+# instead of degrading to a log line as it does in use.
+track_store.STRICT = True
+for name in (
+    "TRACK_DB",
+    "TRACK_CONFIG",
+    "TRACK_BACKUPS",
+    "TRACK_AGENT",
+    "TRACK_DERIVE_LOG",
+):
     os.environ.pop(name, None)
 
 

@@ -121,6 +121,16 @@ only what those can change, and reads only what that depends on:
 It stores only what changed. A write and its consequences commit
 together: no reader sees one without the other.
 
+A follow that fails never costs the write. It runs in a savepoint; on
+an error its derived writes roll back, the write commits, `meta` drops
+the newest-followed mark (so readers work everything out and the next
+follow refreshes it all) and keeps the error, which the view's header
+shows until a follow succeeds; the traceback goes to `derive.log` next
+to the database. Tests run strict: there a failed follow fails the
+write, so a bug in `derive.py` fails the suite. The CLI and the MCP
+server import `derive` at start, so a deploy under a running process
+never mixes two versions of it with the rest of track.
+
 The rules come from the config too, so `meta` keeps a fingerprint of
 what the stored columns depend on there (each identity's rules, which
 project claims and nests what) and of what `derive.py` stores. When it

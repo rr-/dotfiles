@@ -36,7 +36,8 @@ import math
 import sys
 from collections.abc import Callable
 
-from . import text
+# derive at start: a deploy under a running view never mixes versions.
+from . import derive, text  # noqa: F401
 from .store import DatabaseError, Store
 
 COMMANDS: dict[str, Callable[[list[str]], None]] = {}

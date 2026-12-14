@@ -19,6 +19,7 @@ import datetime
 import json
 import os
 import sqlite3
+import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,16 @@ from .markdown import (
     strip_table,
 )
 from .model import Plan, Row, TrackError, Word
+
+# Tests set this: a follow that fails raises instead of being logged.
+STRICT = False
+# meta: the newest event when the stored columns were last brought up to
+# date. A newer one means a writer did not follow (old code still running
+# during an upgrade); "" that a follow failed. Either way readers work
+# everything out until a follow refreshes it all.
+DERIVED_UPTO = "derived_upto"
+# meta: when and why the last follow failed; "" once one succeeds.
+DERIVE_ERROR = "derive_error"
 
 SCHEMA_VERSION = 12
 DEFAULT_HEADER = ["id", "parent", "item", "size", "status"]
@@ -662,13 +673,45 @@ class SqliteStore:
 
     def follow(self) -> None:
         """Brings the derived state of what this transaction touched up to
-        date, inside it: the write and its consequences commit together."""
+        date, inside it: the write and its consequences commit together.
+        A follow that fails never costs the write: its derived writes roll
+        back, the stored columns are marked untrusted (readers work
+        everything out, the next follow refreshes it all), and the error
+        is logged and shown in the view's header. Tests set STRICT."""
         if not self.touched_any():
             return
-        # derive works states out with state.py, which imports this module.
-        from . import derive
+        touched = self.take_touched()
+        self.db.execute("SAVEPOINT follow")
+        try:
+            # derive imports this module through state.py, so it is loaded
+            # here. Long-running processes (cli, the MCP server) import it
+            # at start: a deploy under them never mixes two versions. Keep
+            # derive.py importable by the store.py before it all the same:
+            # a process started before this rule loads it here.
+            from . import derive
 
-        derive.follow(self, *self.take_touched())
+            derive.follow(self, *touched)
+        except Exception as error:
+            self.db.execute("ROLLBACK TO follow")
+            self.db.execute("RELEASE follow")
+            if STRICT:
+                raise
+            self.follow_failed(error)
+            return
+        self.db.execute("RELEASE follow")
+        if self.sync.meta(DERIVE_ERROR):
+            self.sync.set_meta(DERIVE_ERROR, "")
+
+    def follow_failed(self, error: Exception) -> None:
+        said = f"{type(error).__name__}: {error}"
+        self.sync.set_meta(DERIVED_UPTO, "")
+        self.sync.set_meta(DERIVE_ERROR, f"{now()} {said}")
+        try:
+            with paths.derive_log().open("a") as log:
+                log.write(f"{now()} pid {os.getpid()} {said}\n")
+                log.write("".join(traceback.format_exception(error)))
+        except OSError:
+            pass
 
     # Events
 

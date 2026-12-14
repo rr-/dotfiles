@@ -35,7 +35,7 @@ from . import remote as rem
 from .config import Config, Identity
 from .decisions import Decision
 from .model import Word
-from .store import DEFAULT_HEADER, STATE_COLUMNS, Store
+from .store import DEFAULT_HEADER, DERIVED_UPTO, STATE_COLUMNS, Store
 
 GLYPH = {
     Word.TODO: "⚪",
@@ -422,11 +422,6 @@ def ordered_remote(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
 
 
 DERIVED_CONFIG = "derived_config"  # meta: the rules the stored states follow
-# meta: the newest event when the stored values were last brought up to
-# date. A newer one means a writer did not follow (old code still running
-# during an upgrade): the stored values are not trusted until a write
-# works everything out again.
-DERIVED_UPTO = "derived_upto"
 
 
 # What derive.py stores, by version: a change to it works everything out
