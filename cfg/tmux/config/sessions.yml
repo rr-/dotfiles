@@ -34,3 +34,8 @@ fw:
     windows:
     - window_name: main
       cwd: ~/
+
+  - name: oc
+    windows:
+    - window_name: main
+      cwd: ~/work/oc/subs/
