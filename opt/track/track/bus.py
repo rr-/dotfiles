@@ -5,8 +5,9 @@ Claude Code and Codex both run bin/track-bus-hook after a tool call
 (PostToolUse), with the call as JSON on stdin; the two harnesses send the
 same shape (tool_name, tool_input, tool_response, cwd).
 
-When the call acted on a forge (gh pr close, glab mr merge, git push, a
-GitLab, GitHub or Linear MCP tool that writes), the hook starts a
+When the call acted on a forge (gh pr close, gh stack merge, glab mr
+merge, git push, a GitLab, GitHub or Linear MCP tool that writes, also
+after a `cd` into the repository), the hook starts a
 detached `track react` naming the pull requests, merge requests and
 issues it touched, and returns at once. react fetches each one again, so
 NOW shows the change within seconds instead of at the next sync.
@@ -43,6 +44,13 @@ ISSUE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
 GH = re.compile(
     r"\bgh\s+pr\s+(close|merge|create|ready|reopen|edit|review|comment)\b([^;&|\n]*)"
 )
+GH_STACK = re.compile(
+    r"\bgh\s+stack\s+(merge|submit|link|push|sync|unstack)\b([^;&|\n]*)"
+)
+# A pull request number in gh stack's answer ("Merged #96, #97 into main"),
+# but not the stack's own number ("stack #100").
+PR_NUMBER = re.compile(r"(?<![\w/#])(?<!stack )#(\d+)\b")
+CD = re.compile(r"(?:^|[;&|]\s*|\n\s*)cd\s+([^\s;&|]+)")
 GLAB = re.compile(
     r"\bglab\s+mr\s+(close|merge|create|update|approve|revoke|note|reopen)\b"
     r"([^;&|\n]*)"
@@ -115,6 +123,34 @@ def numbered(kind: str, args: str, cwd: str) -> tuple[list[str], list[str]]:
     return [], []
 
 
+def run_dir(command: str, at: int, cwd: str) -> str:
+    """The directory the command at offset at runs in: that of the last
+    `cd DIR` before it, when DIR exists, else cwd."""
+    where = cwd
+    for match in CD.finditer(command[:at]):
+        path = Path(os.path.expanduser(match.group(1)))
+        path = path if path.is_absolute() else Path(where) / path
+        if path.is_dir():
+            where = str(path)
+    return where
+
+
+def stacked(args: str, said: str, cwd: str) -> list[str]:
+    """The pull requests a gh stack call touched: the URLs in its answer,
+    and the numbers in its arguments and answer on cwd's GitHub origin."""
+    keys = URL.findall(said)
+    base = web_base(git(cwd, "remote", "get-url", "origin"))
+    if base.startswith("https://github.com/"):
+        try:
+            words = shlex.split(args)
+        except ValueError:
+            words = args.split()
+        numbers = [w.lstrip("#") for w in words if w.lstrip("#").isdigit()]
+        numbers += PR_NUMBER.findall(said)
+        keys += [f"{base}/pull/{number}" for number in numbers]
+    return keys
+
+
 def verb(tool: str) -> str:
     """The first word of an MCP tool's own name: mcp__gitlab__create_note
     → create, so get_merge_request reads and merge_merge_request writes."""
@@ -135,7 +171,12 @@ def touched(payload: dict[str, Any]) -> tuple[list[str], list[str], str]:
     directory) a tool call acted on; nothing when it only read."""
     tool = str(payload.get("tool_name") or "")
     given = payload.get("tool_input") or {}
-    said = json.dumps(payload.get("tool_response") or "", ensure_ascii=False)
+    response = payload.get("tool_response") or ""
+    said = json.dumps(response, ensure_ascii=False)
+    if isinstance(response, dict):
+        text = "\n".join(str(value) for value in response.values())
+    else:
+        text = str(response)
     cwd = str(payload.get("cwd") or os.getcwd())
     keys: list[str] = []
     branches: list[str] = []
@@ -144,13 +185,19 @@ def touched(payload: dict[str, Any]) -> tuple[list[str], list[str], str]:
         command = shell_command(given)
         for kind, pattern in (("gh", GH), ("glab", GLAB)):
             for match in pattern.finditer(command):
-                found, named = numbered(kind, match.group(2), cwd)
+                here = run_dir(command, match.start(), cwd)
+                found, named = numbered(kind, match.group(2), here)
                 keys += found
                 branches += named
+                if named:
+                    where = here
                 if match.group(1) == "create":
                     keys += URL.findall(said)
+        for match in GH_STACK.finditer(command):
+            here = run_dir(command, match.start(), cwd)
+            keys += stacked(match.group(2), text, here)
         for match in PUSH.finditer(command):
-            where = match.group(1) or cwd
+            where = match.group(1) or run_dir(command, match.start(), cwd)
             branch = git(where, "branch", "--show-current")
             if branch:
                 branches.append(branch)

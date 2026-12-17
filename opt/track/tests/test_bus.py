@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from test_remote import CFG, mr
 from test_sync import FakeAdapter
 
@@ -220,3 +221,57 @@ def test_nothing_refetched_sweeps_nothing(store, tmp_path, monkeypatch) -> None:
         [], repo=str(tmp_path), branches=["nope"], store=store, cfg=CFG, delay=0
     )
     assert said == ["react: no open change request from nope"]
+
+
+@pytest.fixture
+def github_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "screeninfo"
+    repo.mkdir()
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["remote", "add", "origin", "git@github.com:o/r.git"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    return repo
+
+
+def test_a_stack_merge_names_the_merged_pull_requests(github_repo: Path) -> None:
+    # gh stack merge names only the top PR; its answer lists them all.
+    said = (
+        "Merging #96, #97, #98, #99 into main via rebase...\n"
+        "✓ Merged #96, #97, #98, #99 into main (2512628)\n"
+    )
+    command = f"cd {github_repo} && gh stack merge 99 --rebase --yes 2>&1 | tail"
+    keys = bus.touched(claude(command, {"stdout": said}, cwd="/"))[0]
+    assert keys == [f"https://github.com/o/r/pull/{n}" for n in (99, 96, 97, 98)]
+
+
+def test_a_stack_link_names_its_pull_requests_not_the_stack(
+    github_repo: Path,
+) -> None:
+    said = (
+        "✓ Created stack with 4 PRs (stack #100 (https://github.com/o/r/stack/100))\n"
+    )
+    payload = codex("gh stack link 96 97", said, cwd=str(github_repo))
+    assert bus.touched(payload)[0] == [
+        "https://github.com/o/r/pull/96",
+        "https://github.com/o/r/pull/97",
+    ]
+
+
+def test_a_stack_submit_reads_the_urls_it_printed(github_repo: Path) -> None:
+    said = "PR #95 (https://github.com/o/r/pull/95) for pr/a is up to date\n"
+    payload = claude("gh stack submit --auto", {"stdout": said}, cwd=str(github_repo))
+    assert bus.touched(payload)[0] == ["https://github.com/o/r/pull/95"]
+
+
+def test_stack_reads_touch_nothing(github_repo: Path) -> None:
+    for command in ("gh stack view", "gh stack init --base main a b"):
+        assert bus.touched(claude(command, cwd=str(github_repo)))[:2] == ([], [])
+
+
+def test_a_pr_command_after_cd_uses_that_repository(github_repo: Path) -> None:
+    command = f"cd {github_repo} && gh pr merge 95 --rebase"
+    assert bus.touched(claude(command, cwd="/"))[0] == [
+        "https://github.com/o/r/pull/95"
+    ]
