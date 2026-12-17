@@ -65,11 +65,15 @@ for b in "$@"; do
   [ -n "$u" ] || { echo "PR $b"; exit 1; }
   pr=${u##*/}
   echo "OPENED $b #$pr"
-  tell_track "$b" "$u"
+  # Track hears of the PR once it waits on CI or auto-merge, not before: a
+  # fetch between gh pr create and gh pr merge --auto stores an open PR with
+  # no checks and no auto-merge, the user's move until the next fetch.
   if [ "$AUTO" = true ]; then
     gh pr merge "$pr" --rebase --auto >/dev/null 2>&1
+    tell_track "$b" "$u"
   else
     sleep 20
+    tell_track "$b" "$u"
     gh pr checks "$pr" --watch --interval 30 >/dev/null 2>&1 || { echo "CI $b #$pr"; exit 1; }
     gh pr merge "$pr" --rebase >/dev/null 2>&1 || { echo "MERGE $b #$pr"; exit 1; }
   fi
