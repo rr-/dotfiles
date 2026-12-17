@@ -416,6 +416,19 @@ class PlanTests(StoreCase):
         self.assertTrue(self.notes("bb").exists())
         self.assertEqual(len(self.store.commits), 1)
 
+    def test_bulk_status_sets_the_reason_with_the_word(self) -> None:
+        plan = self.plan([row("a"), row("b")])
+        changes.set_status(self.store, plan, "b", "user", "ci")
+        changes.bulk(self.store, plan, {"a": {"status": "landing"}})
+        changes.bulk(self.store, self.load(), {"b": {"status": "done"}})
+        loaded = self.load()
+        self.assertEqual(
+            (loaded.row("a")["status"], loaded.row("a")["reason"]), ("agent", "land")
+        )
+        self.assertEqual(
+            (loaded.row("b")["status"], loaded.row("b").get("reason", "")), ("done", "")
+        )
+
     def test_bulk_keeps_the_tree_shape_and_changes_nothing_on_refusal(self) -> None:
         plan = self.plan([row("a"), row("b", "a"), row("c")])
         for edits in (
@@ -423,6 +436,10 @@ class PlanTests(StoreCase):
             {"a": {"parent": "b"}},  # under its own child: a cycle
             {"c": {"id": "b"}},
             {"c": {"size": "huge"}},
+            # Claims a cell cannot give a reason or a range for.
+            {"c": {"status": "review"}},
+            {"c": {"status": "user"}},
+            {"c": {"status": "hold"}},
         ):
             with self.assertRaises(TrackError):
                 changes.bulk(self.store, plan, edits)

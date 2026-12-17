@@ -274,11 +274,28 @@ def bulk_edit(plan: Plan, edits: dict[str, dict[str, str]]) -> tuple[Plan, list[
             if column == "parent" and value == "-":
                 value = ""
             if column == "status":
-                value = Word.parse(value)
+                word, mapped = claim(value)
                 if children[ticket]:
                     raise TrackError(
                         f"{ticket}: a group's status comes from its leaves"
                     )
+                # A cell holds no reason, and a stored claim without one
+                # reads as the user's move for nothing they can act on:
+                # claims that need a reason go through set, a review
+                # through a handoff with its range.
+                if (word, mapped) == (Word.USER, "review"):
+                    raise TrackError(
+                        f"{ticket}: a review needs its range: track_handoff"
+                        " with next=review"
+                    )
+                if word in NEEDS_REASON and not mapped:
+                    raise TrackError(f"{ticket}: say why it is {word}: track_set")
+                value = word
+                reason = mapped or DEFAULT_REASON.get(word, "")
+                if (row.get("reason", ""), row.get("why", "")) != (reason, ""):
+                    changed.append(f"reason={reason}")
+                    row["reason"] = reason
+                    row["why"] = ""
             if column == "size" and value not in WEIGHT:
                 raise TrackError(f"size is one of {' '.join(WEIGHT)}")
             if column == "item":
