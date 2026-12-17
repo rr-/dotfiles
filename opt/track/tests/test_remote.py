@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -640,3 +641,39 @@ def test_within_asks_git_whether_the_branch_is_behind_the_head(tmp_path) -> None
     git("commit", "-q", "--allow-empty", "-m", "c")  # pushed after the merge
     assert not rem.within(str(tmp_path), "pr/t", head)
     assert not rem.within(str(tmp_path), "pr/t", "")
+
+
+def test_unmerged_counts_a_deleted_branch_as_in(tmp_path) -> None:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "a")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("switch", "-qc", "pr/t")
+    (tmp_path / "f").write_text("f\n")
+    git("add", "f")
+    git("commit", "-q", "-m", "b")
+    assert rem.unmerged(str(tmp_path), "pr/t", "main") == 1
+    git("switch", "-q", "main")
+    git("branch", "-qD", "pr/t")  # merged on the forge, deleted here
+    assert rem.unmerged(str(tmp_path), "pr/t", "main") == 0
+    # Without the target, or the repository, git cannot tell.
+    assert rem.unmerged(str(tmp_path), "pr/t", "trunk") is None
+    assert rem.unmerged(str(tmp_path / "missing"), "pr/t", "main") is None

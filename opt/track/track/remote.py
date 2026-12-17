@@ -655,6 +655,32 @@ def unmerged(repo: str, branch: str, target: str) -> int | None:
             return None
         if proc.returncode == 0:
             return sum(line.startswith("+") for line in proc.stdout.splitlines())
+    # Neither ref is there: a branch deleted once it merged (drip-chain
+    # deletes its own, GitHub the remote) holds nothing the target lacks.
+    # A repository or target git cannot find leaves it unsure.
+    try:
+        target_ok = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify", "-q", f"origin/{target}"],
+            capture_output=True,
+            timeout=20,
+        )
+        refs = subprocess.run(
+            [
+                "git",
+                "-C",
+                repo,
+                "for-each-ref",
+                f"refs/heads/{branch}",
+                f"refs/remotes/origin/{branch}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if target_ok.returncode == 0 and refs.returncode == 0 and not refs.stdout.strip():
+        return 0
     return None
 
 
