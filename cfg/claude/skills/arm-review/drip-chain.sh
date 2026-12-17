@@ -15,6 +15,16 @@ R=$(git rev-parse --show-toplevel) || exit 1
 REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || exit 1
 W=${XDG_CACHE_HOME:-$HOME/.cache}/drip-chain/${REPO//\//-}
 AUTO=$(gh api "repos/$REPO" --jq .allow_auto_merge)
+# Tell track about each PR: its forge hook sees only gh commands typed in a
+# session, not the ones this script runs. Best effort: track may be missing,
+# and a branch pr/<id> may have no ticket <id>.
+PROJECT=$(track --here "$R" 2>/dev/null | awk 'NR == 1 {print $1}')
+tell_track() {
+  command -v track >/dev/null || return 0
+  [ -n "$PROJECT" ] && track link "$PROJECT/${1#pr/}" "$2" >/dev/null 2>&1
+  track refresh "$2" >/dev/null 2>&1
+  return 0
+}
 wait_pr() {
   [ "$1" = - ] && return
   until [ "$(gh pr view "$1" --repo "$REPO" --json state --jq .state)" = MERGED ]; do sleep 60; done
@@ -53,6 +63,7 @@ for b in "$@"; do
   [ -n "$u" ] || { echo "PR $b"; exit 1; }
   pr=${u##*/}
   echo "OPENED $b #$pr"
+  tell_track "$b" "$u"
   if [ "$AUTO" = true ]; then
     gh pr merge "$pr" --rebase --auto >/dev/null 2>&1
   else
@@ -62,6 +73,7 @@ for b in "$@"; do
   fi
   cd "$R"
   wait_pr "$pr"; echo "MERGED $b #$pr"
+  tell_track "$b" "$u"
   git -C "$W" checkout -q --detach
   # Branches stacked on the old commit move onto origin/main, so a review
   # range based on $b keeps working once $b is gone. Only stack tips are
