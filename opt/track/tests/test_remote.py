@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 
 import pytest
 
@@ -498,6 +499,21 @@ def test_landed_when_every_mr_merged_and_the_branch_is_in(store) -> None:
     status = landing(store, (1, "merged"), (2, "merged"))
     assert rem.landed(store, cherry=lambda repo, branch, target: 0) == ["oth/t"]
     assert status() == "done"
+
+
+def test_landed_looks_in_a_repo_listed_with_a_tilde(store) -> None:
+    # A project created with ~/work/x: git -C does not expand ~ itself.
+    seed(store, "oth", LANDING_PLAN, ["~/repo"])
+    store.db.execute("UPDATE items SET identity = 'nordhealth'")
+    rem.write(store, CFG, GITLAB, mr(1, source_branch="pr/t", state="merged"))
+    looked: list[str] = []
+
+    def cherry(repo: str, branch: str, target: str) -> int:
+        looked.append(repo)
+        return 0
+
+    assert rem.landed(store, cherry=cherry) == ["oth/t"]
+    assert looked == [os.path.expanduser("~/repo")]
 
 
 def test_a_chain_landing_one_pr_at_a_time_stays_until_the_last(store) -> None:

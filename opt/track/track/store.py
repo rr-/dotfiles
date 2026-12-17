@@ -783,7 +783,11 @@ class SqliteStore:
         return self.project_row(name)["identity"]
 
     def repos(self, name: str) -> list[str]:
-        return json.loads(self.project_row(name)["repos"])
+        """The project's repositories as paths git can open: a project
+        may list them with ~, which a subprocess does not expand."""
+        return [
+            os.path.expanduser(r) for r in json.loads(self.project_row(name)["repos"])
+        ]
 
     def project_here(
         self, path: str | None = None, identity: str | None = None
