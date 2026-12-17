@@ -1,7 +1,7 @@
 #!/bin/bash
 # Usage: drip-chain.sh WAIT_PR BRANCH[:N]... : run inside the repo. After PR
 # WAIT_PR merges (- for none), for each branch in turn puts its top N commits
-# (default 1) alone on origin/main, runs the repo's checks, opens its PR,
+# (default 1) alone on the default branch, runs the repo's checks, opens its PR,
 # waits for it to merge and deletes the local branch.
 #
 # Checks: <repo>/.claude/drip-check.sh WORKTREE when it exists (exit nonzero
@@ -15,6 +15,8 @@ R=$(git rev-parse --show-toplevel) || exit 1
 REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || exit 1
 W=${XDG_CACHE_HOME:-$HOME/.cache}/drip-chain/${REPO//\//-}
 AUTO=$(gh api "repos/$REPO" --jq .allow_auto_merge)
+# The branch PRs go into: main, master or whatever the repo uses.
+BASE=origin/$(gh api "repos/$REPO" --jq .default_branch) || exit 1
 # Tell track about each PR: its forge hook sees only gh commands typed in a
 # session, not the ones this script runs. Best effort: track may be missing,
 # and a branch pr/<id> may have no ticket <id>.
@@ -42,13 +44,13 @@ checks() {
 wait_pr "$1"; shift
 cd "$R"
 mkdir -p "$(dirname "$W")"
-[ -d "$W" ] || git worktree add -q --detach "$W" origin/main
+[ -d "$W" ] || git worktree add -q --detach "$W" "$BASE"
 for b in "$@"; do
   git fetch -q origin
   # BRANCH:N lands the top N commits of BRANCH as one PR (default 1).
   n=1; case "$b" in *:*) n=${b##*:}; b=${b%:*};; esac
   c=$(git rev-parse "$b")
-  cd "$W" && git checkout -q --detach origin/main && git cherry-pick "$c~$n..$c" >/dev/null 2>&1 || { git cherry-pick --abort 2>/dev/null; echo "CONFLICT $b"; exit 1; }
+  cd "$W" && git checkout -q --detach "$BASE" && git cherry-pick "$c~$n..$c" >/dev/null 2>&1 || { git cherry-pick --abort 2>/dev/null; echo "CONFLICT $b"; exit 1; }
   git branch -f "$b" HEAD && git checkout -q "$b"
   checks "$b" || exit 1
   git push -q --force-with-lease -u origin "$b" 2>/dev/null || { echo "PUSH $b"; exit 1; }
@@ -75,7 +77,7 @@ for b in "$@"; do
   wait_pr "$pr"; echo "MERGED $b #$pr"
   tell_track "$b" "$u"
   git -C "$W" checkout -q --detach
-  # Branches stacked on the old commit move onto origin/main, so a review
+  # Branches stacked on the old commit move onto the default branch, so a review
   # range based on $b keeps working once $b is gone. Only stack tips are
   # rebased (in the drip worktree); --update-refs carries the ones below.
   git fetch -q origin
@@ -86,7 +88,7 @@ for b in "$@"; do
       [ "$o" != "$s" ] && git merge-base --is-ancestor "$s" "$o" && tip=0
     done
     [ $tip = 1 ] || continue
-    if git -C "$W" rebase -q --onto origin/main "$c" "$s" --update-refs >/dev/null 2>&1; then
+    if git -C "$W" rebase -q --onto "$BASE" "$c" "$s" --update-refs >/dev/null 2>&1; then
       echo "RESTACKED $s"
     else
       git -C "$W" rebase --abort 2>/dev/null
