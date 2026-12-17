@@ -42,7 +42,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import here, messages
+from . import here
+from .forges import git_remotes, same_repo
 from .store import Store, now
 
 AGENTS = {"claude": "kuu", "codex": "koko"}
@@ -414,7 +415,7 @@ class Scope:
         if self.repo and line.get("repo") == self.repo:
             return True
         return any(
-            messages.same_repo(mine, theirs)
+            same_repo(mine, theirs)
             for mine in self.forges
             for theirs in line.get("repos") or ()
         )
@@ -475,7 +476,7 @@ def scope_of(store: Store, row: sqlite3.Row) -> Scope:
     if repo is None:
         return Scope(why="not in a repository", agent=agent)
     return Scope(
-        forges=frozenset(messages.git_remotes(repo)),
+        forges=frozenset(git_remotes(repo)),
         repo=repo,
         why="forge remotes",
         agent=agent,

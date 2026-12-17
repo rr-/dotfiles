@@ -11,7 +11,7 @@ from unittest.mock import patch
 from rich.console import Console
 
 from support import StoreCase, seed
-from track import config, inbox, messages, reviews, tree
+from track import config, forges, inbox, messages, reviews, tree
 from track import remote as rem
 from track import state as states
 from track.connectors import RemoteItem
@@ -67,16 +67,16 @@ class ForgeRepoTests(StoreCase):
             "ssh://git@github.com:22/Cirno-Labs/opentouhou-cases",
             "https://github.com/Cirno-Labs/opentouhou-cases.git",
         ):
-            self.assertEqual(messages.forge_repo(url), want, url)
+            self.assertEqual(forges.forge_repo(url), want, url)
         self.assertEqual(
-            messages.forge_repo("https://gitlab.com/group/sub/repo/-/merge_requests/1"),
+            forges.forge_repo("https://gitlab.com/group/sub/repo/-/merge_requests/1"),
             "gitlab.com/group/sub/repo",
         )
-        self.assertEqual(messages.forge_repo("https://linear.app"), "")
-        alias = messages.forge_repo("gh-priv:Cirno-Labs/opentouhou-cases")
-        self.assertTrue(messages.same_repo(alias, want))
+        self.assertEqual(forges.forge_repo("https://linear.app"), "")
+        alias = forges.forge_repo("gh-priv:Cirno-Labs/opentouhou-cases")
+        self.assertTrue(forges.same_repo(alias, want))
         self.assertFalse(
-            messages.same_repo("gitlab.com/cirno-labs/opentouhou-cases", want)
+            forges.same_repo("gitlab.com/cirno-labs/opentouhou-cases", want)
         )
 
 

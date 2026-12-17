@@ -381,8 +381,9 @@ def react(
     forges. A key no connector owns starts a sync, unless one ran
     recently. track react then watches those that are merging or whose
     pipeline runs (watch_merges); fetched gets the keys it refetched."""
-    from . import config, messages, sync
+    from . import config, sync
     from . import remote as rem
+    from .forges import forge_repo, git_remotes, same_repo
     from .model import TrackError
     from .store import Store
 
@@ -393,7 +394,7 @@ def react(
     try:
         if branches:
             time.sleep(delay)
-            forges = messages.git_remotes(repo) if repo else set()
+            forges = git_remotes(repo) if repo else set()
             for row in rem.rows(store):
                 remote = rem.remote_of(row)
                 if (
@@ -401,9 +402,7 @@ def react(
                     and row["state"] in ("open", "draft")
                     and remote.get("source_branch") in branches
                     and any(
-                        messages.same_repo(
-                            mine, messages.forge_repo(str(remote.get("url") or ""))
-                        )
+                        same_repo(mine, forge_repo(str(remote.get("url") or "")))
                         for mine in forges
                     )
                 ):
