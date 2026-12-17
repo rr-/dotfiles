@@ -6,6 +6,7 @@ import datetime
 import json
 import time
 from typing import Any
+from unittest import mock
 
 from test_remote import CFG, mr, ticket
 
@@ -140,6 +141,14 @@ class SyncTests(StoreCase):
             sync.refresh(self.store, CFG, "!12", timeout=0.1, factory=lambda c: Slow())
         with self.assertRaisesRegex(TrackError, "no connector"):
             sync.refresh(self.store, CFG, "what/ever")
+
+    def test_refresh_lands_the_tickets_a_merge_finished(self) -> None:
+        rem.write(self.store, CFG, CFG.connectors["nh-gitlab"], mr())
+        fresh = FakeAdapter([], {"group/repo!12": mr(state="merged")})
+        with mock.patch.object(rem, "landed", return_value=["oth/t"]) as landed:
+            done = sync.refresh(self.store, CFG, "!12", factory=lambda c: fresh)
+        landed.assert_called_once_with(self.store)
+        self.assertEqual(done["landed"], ["oth/t"])
 
     def test_new_items_land_in_now(self) -> None:
         sync.run(

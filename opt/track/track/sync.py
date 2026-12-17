@@ -399,8 +399,16 @@ def refresh(
     if found is None:
         raise TrackError(f"{connector.name} has no {key}")
     item, what = rem.write(store, cfg, connector, found)
+    done: dict[str, Any] = {"key": found.ext_key, "item": item, "what": what}
+    # A refresh right after a merge (drip-chain asks for one) lands the
+    # tickets it finished now, as react does, not at the next sync.
+    try:
+        if moved := rem.landed(store):
+            done["landed"] = moved
+    except Exception as error:  # the next sync tries again
+        done["landed"] = f"error: {describe(error)}"
     touch(store)
-    return {"key": found.ext_key, "item": item, "what": what}
+    return done
 
 
 def main(argv: list[str] | None = None) -> None:

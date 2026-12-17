@@ -409,7 +409,6 @@ def react(
                     keys.append(row["ext_key"])
         said = []
         unowned = False
-        fetched_any = False
         with react_lock():
             for key in dict.fromkeys(keys):
                 try:
@@ -420,13 +419,11 @@ def react(
                 try:
                     done = sync.refresh(store, cfg, key, factory=factory)
                     said.append(f"react: {done['key']} {done['what']}")
-                    fetched_any = True
+                    said += landed_lines(done)
                     if fetched is not None:
                         fetched.append(done["key"])
                 except TrackError as error:
                     said.append(f"react: {error}")
-        if fetched_any:
-            said += land(store)
         if own:
             from . import reviews
 
@@ -463,15 +460,12 @@ def in_flight(store: Any, key: str) -> bool:
     )
 
 
-def land(store: Any) -> list[str]:
-    """Marks done the local tickets whose work just landed, at once rather
-    than at the next full sync; says which, a line each."""
-    from . import remote as rem
-
-    try:
-        return [f"react: landed {key}" for key in rem.landed(store)]
-    except Exception as error:  # the next sync tries again
-        return [f"react: landed: {error}"]
+def landed_lines(done: dict[str, Any]) -> list[str]:
+    """What a refresh landed (sync.refresh runs the sweep), a line each."""
+    moved = done.get("landed") or []
+    if isinstance(moved, str):  # the sweep failed; the next sync tries again
+        return [f"react: landed: {moved}"]
+    return [f"react: landed {key}" for key in moved]
 
 
 def watch_merges(
@@ -527,7 +521,7 @@ def watch_merges(
                     line = f"react: watch {done['key']} {done['what']}"
                     if not in_flight(store, key):
                         watching.remove(key)
-                for told in [line, *land(store)]:
+                for told in [line, *landed_lines(done)]:
                     said.append(told)
                     if say is not None:
                         say(told)
