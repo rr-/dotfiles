@@ -32,6 +32,7 @@ from typing import Any
 
 from .config import Config, Connector
 from .connectors import RemoteItem
+from .forges import forge_repo, git_remotes, same_repo
 from .model import TrackError
 from .store import Store, now
 
@@ -261,13 +262,34 @@ def extract_keys(
     return [first.group(0)] if first else []
 
 
-def local_slugs(store: Store, identity: str, branch: str, title: str) -> list[str]:
-    """Local tickets of the identity an MR's branch or title names:
-    project/slug in either, the slug as the branch's last part, or a title
-    opening with "slug:"."""
+@functools.cache
+def repo_forges(path: str) -> frozenset[str]:
+    """The forge repositories a project repo's git remotes point at."""
+    return frozenset(git_remotes(path))
+
+
+def code_projects(store: Store, identity: str, url: str) -> list[str]:
+    """Projects of the identity that may hold an MR's code: those with a
+    repo whose git remotes point at the MR's forge repository. A project
+    whose repos name no forge at all cannot be ruled out, so it stays."""
+    theirs = forge_repo(url)
+    out = []
+    for project in store.projects(identity):
+        forges = {f for repo in store.repos(project) for f in repo_forges(repo)}
+        if not theirs or not forges or any(same_repo(f, theirs) for f in forges):
+            out.append(project)
+    return out
+
+
+def local_slugs(
+    store: Store, identity: str, branch: str, title: str, url: str = ""
+) -> list[str]:
+    """Local tickets an MR's branch or title names, in the projects that may
+    hold its code (code_projects): project/slug in either, the slug as the
+    branch's last part, or a title opening with "slug:"."""
     found: list[str] = []
     tail = branch.rsplit("/", 1)[-1] if branch else ""
-    for project in store.projects(identity):
+    for project in code_projects(store, identity, url):
         for row in store.ticket_rows(project):
             slug = row["slug"]
             full = f"{project}/{slug}"
@@ -291,7 +313,7 @@ def by_branch(store: Store, identity: str, branch: str, found: RemoteItem) -> li
     if not branch or branch in (target, *DEFAULT_BRANCHES):
         return []
     out = []
-    for project in store.projects(identity):
+    for project in code_projects(store, identity, found.url):
         if slug := ticket_for_branch(store, project, branch):
             out.append(f"{project}/{slug}")
     return out
@@ -313,7 +335,7 @@ def relink(
         pattern = key_pattern(cfg, connector.identity)
         for key in extract_keys(pattern, branch, found.title, found.body):
             targets.append((f"key:{key}", "key"))
-        named = local_slugs(store, connector.identity, branch, found.title)
+        named = local_slugs(store, connector.identity, branch, found.title, found.url)
         for full in named + by_branch(store, connector.identity, branch, found):
             targets.append((f"local:{full}", "slug"))
             if branch:
