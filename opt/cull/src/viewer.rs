@@ -1,10 +1,11 @@
 use crate::{
     commands::{self, Command as Action, Filter},
     files,
+    tiled::Tiled,
 };
 use sdl3::{
-    pixels::{Color, PixelFormat},
-    render::{FRect, ScaleMode, Texture, TextureCreator},
+    pixels::Color,
+    render::{FRect, ScaleMode, TextureCreator},
     video::WindowContext,
 };
 use std::{
@@ -92,22 +93,22 @@ pub fn parse_frame(mut data: Vec<u8>) -> Result<Image, String> {
 fn upload<'a>(
     creator: &'a TextureCreator<WindowContext>,
     image: &Image,
-) -> Result<Texture<'a>, String> {
-    let mut texture = creator
-        .create_texture_static(PixelFormat::RGBA32, image.width, image.height)
-        .map_err(|error| error.to_string())?;
-    texture
-        .update(None, &image.pixels, image.width as usize * 4)
-        .map_err(|error| error.to_string())?;
-    Ok(texture)
+    limit: u32,
+) -> Result<Tiled<'a>, String> {
+    Tiled::new(creator, image.width, image.height, &image.pixels, limit)
 }
 
 fn load_thumb<'a>(
     creator: &'a TextureCreator<WindowContext>,
     path: &std::path::Path,
-) -> Option<(Texture<'a>, u32, u32)> {
+    limit: u32,
+) -> Option<(Tiled<'a>, u32, u32)> {
     let image = crate::thumbs::load(path)?;
-    Some((upload(creator, &image).ok()?, image.width, image.height))
+    Some((
+        upload(creator, &image, limit).ok()?,
+        image.width,
+        image.height,
+    ))
 }
 
 #[cfg(test)]
@@ -236,6 +237,8 @@ pub fn run() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let mut canvas = window.into_canvas();
     let creator = canvas.texture_creator();
+    // bigger images are split into several textures
+    let limit = crate::tiled::max_size(&canvas);
     let mut text = crate::text::Text::new(&creator, "sans-serif")?;
     let mut details_text = crate::text::Text::new(&creator, "monospace")?;
     let mut events = sdl.event_pump().map_err(|error| error.to_string())?;
@@ -243,7 +246,7 @@ pub fn run() -> Result<(), String> {
     let mut pending = std::collections::HashSet::new();
     let mut cache = HashMap::new();
     // filmstrip previews from disk; None marks a file that has none yet
-    let mut thumbs: HashMap<PathBuf, Option<(Texture, u32, u32)>> = HashMap::new();
+    let mut thumbs: HashMap<PathBuf, Option<(Tiled, u32, u32)>> = HashMap::new();
     let mut undo: Vec<(usize, PathBuf, files::Discarded)> = Vec::new();
     let mut mode = 0;
     let mut previous_view = 0;
@@ -291,7 +294,7 @@ pub fn run() -> Result<(), String> {
             // preview from disk already does that
             if offset.abs() > 2 {
                 if !thumbs.contains_key(&path) {
-                    thumbs.insert(path.clone(), load_thumb(&creator, &path));
+                    thumbs.insert(path.clone(), load_thumb(&creator, &path, limit));
                 }
                 if thumbs[&path].is_some() {
                     continue;
@@ -314,7 +317,7 @@ pub fn run() -> Result<(), String> {
             pending.remove(&path);
             match result {
                 Ok(image) => {
-                    let texture = upload(&creator, &image)?;
+                    let texture = upload(&creator, &image, limit)?;
                     // a missing preview was just stored, so look again
                     if thumbs.get(&path).is_some_and(Option::is_none) {
                         thumbs.remove(&path);
@@ -697,9 +700,7 @@ pub fn run() -> Result<(), String> {
         }
         if let Some((texture, width, height, pixels, revision)) = cache.get_mut(&paths[index]) {
             if *revision != filters.revision {
-                texture
-                    .update(None, &filters.apply(pixels, *width), *width as usize * 4)
-                    .map_err(|error| error.to_string())?;
+                texture.update(&filters.apply(pixels, *width), *width)?;
                 *revision = filters.revision;
             }
             let extension = paths[index]
@@ -714,9 +715,7 @@ pub fn run() -> Result<(), String> {
                 && let Some(animation) = &animation
                 && let Ok(pixels) = animation.frames.try_recv()
             {
-                texture
-                    .update(None, &pixels, *width as usize * 4)
-                    .map_err(|error| error.to_string())?;
+                texture.update(&pixels, *width)?;
                 frame_at = Instant::now();
             }
             let ww = window_width;
@@ -749,9 +748,7 @@ pub fn run() -> Result<(), String> {
                 window_width,
                 viewport_height as u32,
             ));
-            canvas
-                .copy_ex(texture, None, rect, rotation, None, false, false)
-                .map_err(|error| error.to_string())?;
+            texture.draw(&mut canvas, rect, *width, *height, rotation)?;
             canvas.set_clip_rect(None);
             if crop {
                 // Invert the image transform for each screen corner. This
@@ -773,9 +770,7 @@ pub fn run() -> Result<(), String> {
                         overview_height + 10.0 * dpi,
                     ))
                     .map_err(|error| error.to_string())?;
-                canvas
-                    .copy(texture, None, overview)
-                    .map_err(|error| error.to_string())?;
+                texture.draw(&mut canvas, overview, *width, *height, 0.0)?;
                 canvas.set_draw_color(Color::WHITE);
                 crate::overlay::border(&mut canvas, overview, border_width)?;
                 let angle = -(rotation as f32).to_radians();
@@ -836,7 +831,7 @@ pub fn run() -> Result<(), String> {
                 if let Some(path) = path
                     && !thumbs.contains_key(path)
                 {
-                    thumbs.insert(path.clone(), load_thumb(&creator, path));
+                    thumbs.insert(path.clone(), load_thumb(&creator, path, limit));
                 }
                 // the preview wins over the decoded image so a slot doesn't
                 // change look when its neighbour finishes decoding
@@ -855,9 +850,7 @@ pub fn run() -> Result<(), String> {
                         width as f32 * scale,
                         height as f32 * scale,
                     );
-                    canvas
-                        .copy(texture, None, destination)
-                        .map_err(|error| error.to_string())?;
+                    texture.draw(&mut canvas, destination, width, height, 0.0)?;
                 } else if path.is_none() {
                     let arm = thumbnail_height * 0.15;
                     let (center_x, center_y) =

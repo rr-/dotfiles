@@ -6,6 +6,7 @@ mod filters;
 mod overlay;
 mod text;
 mod thumbs;
+mod tiled;
 mod viewer;
 mod vifm;
 
