@@ -1,6 +1,7 @@
 # vim syntax=config
 
-geometry='75%x75%+50%+50%'
+geometry=+50%+50%
+autofit=75%x75%
 vo=gpu,drm
 profile=opengl-hq
 stop-screensaver=yes
