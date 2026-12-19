@@ -1,0 +1,578 @@
+#!/usr/bin/env -S uv run --script
+#
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "numpy==2.5.5",
+#     "pillow==13.0.0",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-11-25T00:00:00Z"
+# ///
+"""Put a still image through a VHS deck: the same signal chain as
+opt/vhscam's vhs effect, for one picture instead of a camera. Or, with
+--medium film, through a faded 16mm print instead: gate weave, dye-cloud
+grain, dust, hairs, a scratch now and then, colour drifting to magenta and
+orange. --lines sets the scale of either.
+
+  tilt -> signal -> NTSC composite encode -> decode -> tape -> screen -> extras
+
+The picture is first resampled to the *signal*: --lines lines, with 720
+samples per 4:3 line's worth of width, like vhscam's 720x480. Every other
+size is measured in samples and lines of that signal, not in pixels of the
+file, so --lines is the dpi knob: set it to about the height the picture is
+shown at (in CSS px) and the halos, colour bleed, noise and scanlines land at
+a size that reads on screen instead of being averaged away.
+
+On the way: the colour is modulated onto a subcarrier and demodulated again
+(rainbows on fine luma detail, dots on colour edges), lines wobble sideways,
+luma loses detail and gains an edge-enhancement halo, chroma is smeared, late
+and blended with the line above, and noise and snow land on top. Back at
+the file's size, faint gaps between the lines.
+
+Extras for an image that has to pass as a real object: --colors (palette
+with dither), --scan (print and scan), --film (grain on the final pixels),
+and JPEG generations (--jpeg, one by default).
+
+Transparency is kept: the alpha goes down the same lines as the luma, and
+noise and snow only land where the picture is. --flatten COLOUR puts a
+cut-out on a background first, so the whole frame goes through the deck.
+
+  vhs lily.png                          # -> lily-vhs.png
+  vhs lily.png --lines 136              # shown ~136 px tall: artefacts at that scale
+  vhs lily.png -s 2 --tape ep           # worse tape, cheaper speed
+  vhs *.png -d out/ -n 3 --seed 7       # three variants each, reproducible
+  vhs a.png --colors 64 --scan 1 --jpeg 78,86   # the old avatar laundering on top
+"""
+
+import argparse
+import io
+import random
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageColor
+
+# Luma and chroma blur in samples for each tape speed, as in vhscam's look.py.
+TAPE_SPEEDS = {"sp": (1.0, 3.5), "lp": (1.5, 4.5), "ep": (2.1, 6.0)}
+
+TO_YIQ = np.array(
+    [[0.299, 0.587, 0.114], [0.5959, -0.2746, -0.3213], [0.2115, -0.5227, 0.3112]],
+    np.float32,
+)
+TO_RGB = np.linalg.inv(TO_YIQ).astype(np.float32)
+
+
+@dataclass
+class Knobs:
+    rotate: tuple[float, float] = (0.5, 3.0)  # degrees, random sign; 0 = off
+    medium: str = "vhs"  # vhs (the deck) or film (a faded 16mm print)
+    lines: int = 240  # signal lines over the picture's height (the dpi knob)
+    tape: str = "sp"  # sp, lp or ep: how much detail the tape keeps
+    saturation: float = 1.15
+    composite_noise: float = 0.02
+    phase_noise: float = 0.06  # radians of hue wobble per line
+    sharpen: float = 0.7  # the deck's edge enhancement
+    chroma_delay: float = 3.0  # samples the colour runs late
+    edge_wave: float = 1.6  # samples of slow sideways wobble
+    line_jitter: float = 0.5  # samples of random sideways jitter
+    luma_noise: float = 0.06
+    chroma_loss: float = 0.003  # chance a line loses its colour
+    snow: float = 0.002  # chance of a speck per 24 samples of line
+    scanlines: float = 0.18  # how dark the gaps between lines are
+    vignette: float = 0.0
+    fade: float = 1.0  # film: colour drifts to magenta and orange, blacks lift warm
+    grain: float = 0.06  # film: dye-cloud grain, on 0..1
+    dust: float = 1.0  # film: dust and hairs, as a rate
+    scratch: float = 0.35  # film: chance of a vertical scratch
+    weave: float = 0.4  # film: gate weave in signal samples
+    colors: int = 0  # palette with Floyd-Steinberg dither; 0 = off
+    scan: float = 0.0  # print and scan: colour cast, paper tooth, optics; 0 = off
+    film: float = 0.0  # grain sigma on 0..255 on the final pixels; 0 = off
+    film_size: float = 1.4  # its clump size in px
+    jpeg: tuple[int, ...] = (88,)  # JPEG generations, in order
+
+
+def strengthen(k: Knobs, s: float) -> Knobs:
+    """The damage s times as hard, as vhscam's --strength does it."""
+    return replace(
+        k,
+        composite_noise=k.composite_noise * s,
+        phase_noise=k.phase_noise * s,
+        chroma_delay=k.chroma_delay * s,
+        edge_wave=k.edge_wave * s,
+        line_jitter=k.line_jitter * s,
+        luma_noise=k.luma_noise * s,
+        chroma_loss=k.chroma_loss * s,
+        snow=k.snow * s,
+        fade=k.fade * s,
+        grain=k.grain * s,
+        dust=k.dust * s,
+        scratch=min(1.0, k.scratch * s),
+        weave=k.weave * s,
+        film=k.film * s,
+    )
+
+
+# --- arrays -----------------------------------------------------------------
+
+
+def premultiply(im: Image.Image) -> np.ndarray:
+    a = np.asarray(im.convert("RGBA"), np.float32) / 255
+    a[..., :3] *= a[..., 3:]
+    return a
+
+
+def unpremultiply(a: np.ndarray) -> Image.Image:
+    alpha = a[..., 3:].clip(0, 1)
+    rgb = np.where(alpha > 1e-3, a[..., :3] / np.maximum(alpha, 1e-3), 0)
+    out = np.concatenate([rgb, alpha], axis=2).clip(0, 1)
+    return Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA")
+
+
+def plane(a: np.ndarray) -> Image.Image:
+    """One channel as a float image; PIL reads the bytes as float32."""
+    return Image.fromarray(np.ascontiguousarray(a, np.float32), "F")
+
+
+def resize(a: np.ndarray, size: tuple[int, int], method) -> np.ndarray:
+    return np.stack([np.asarray(plane(a[..., i]).resize(size, method), np.float32) for i in range(a.shape[2])], axis=2)
+
+
+def gauss(sigma: float) -> np.ndarray:
+    k = max(1, int(np.ceil(sigma * 3)))
+    kernel = np.exp(-0.5 * (np.arange(-k, k + 1) / max(sigma, 1e-3)) ** 2)
+    return (kernel / kernel.sum()).astype(np.float32)
+
+
+def convolve(a: np.ndarray, kernel: np.ndarray, axis: int) -> np.ndarray:
+    """1-D convolution along axis, edges extended."""
+    k = len(kernel) // 2
+    pad = [(0, 0)] * a.ndim
+    pad[axis] = (k, k)
+    p = np.pad(a, pad, mode="edge")
+    n = a.shape[axis]
+    return sum(w * np.take(p, range(i, i + n), axis=axis) for i, w in enumerate(kernel))
+
+
+def blur(a: np.ndarray, sigma: float) -> np.ndarray:
+    g = gauss(sigma)
+    return convolve(convolve(a, g, 0), g, 1)
+
+
+def shift_lines(a: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Push each line sideways by its offset in samples, interpolating."""
+    h, w = a.shape[:2]
+    x = np.arange(w, dtype=np.float32)[None, :] - offsets[:, None]
+    x0 = np.floor(x).astype(int)
+    f = (x - x0)[..., None] if a.ndim == 3 else x - x0
+    rows = np.arange(h)[:, None]
+    left = a[rows, x0.clip(0, w - 1)]
+    right = a[rows, (x0 + 1).clip(0, w - 1)]
+    return left * (1 - f) + right * f
+
+
+def fbm(x: np.ndarray, rng: np.random.Generator, octaves: int = 3) -> np.ndarray:
+    """Smooth 1-D value noise in -1..1, a few octaves."""
+    total = np.zeros_like(x, dtype=np.float32)
+    amp = 0.5
+    for _ in range(octaves):
+        n = int(np.ceil(x.max())) + 2
+        v = rng.uniform(-1, 1, n).astype(np.float32)
+        i = np.floor(x).astype(int)
+        f = x - i
+        f = f * f * (3 - 2 * f)
+        total += amp * (v[i] * (1 - f) + v[i + 1] * f)
+        x = x * 2
+        amp *= 0.5
+    return total
+
+
+# --- the deck ---------------------------------------------------------------
+
+
+def subcarrier(w: int, h: int, start: int = 0) -> np.ndarray:
+    """A quarter turn per sample, flipped on every other line."""
+    x = np.arange(start, start + w, dtype=np.float32)[None, :]
+    line = np.arange(h)[:, None]
+    return 0.5 * np.pi * x + np.pi * (line & 1)
+
+
+def encode(a: np.ndarray, k: Knobs, rng: np.random.Generator) -> np.ndarray:
+    """The camcorder: luma and the chroma subcarrier summed into one signal."""
+    h, w = a.shape[:2]
+    yiq = a[..., :3] @ TO_YIQ.T
+    yiq[..., 1:] *= k.saturation
+    phase = subcarrier(w, h)
+    signal = yiq[..., 0] + yiq[..., 1] * np.cos(phase) + yiq[..., 2] * np.sin(phase)
+    if k.composite_noise:
+        xs = np.arange(w, dtype=np.float32) * 0.25
+        noise = np.stack([fbm(xs, rng) for _ in range(h)])
+        signal += k.composite_noise * noise * a[..., 3]
+    return signal
+
+
+def decode(signal: np.ndarray, k: Knobs, rng: np.random.Generator) -> np.ndarray:
+    """The TV: a notch over one subcarrier cycle gives luma, demodulating over
+    three gives chroma. Neither is clean."""
+    h, w = signal.shape
+    y = convolve(signal, np.array([0.5, 1, 1, 1, 0.5], np.float32) / 4, 1)
+    wobble = k.phase_noise * (rng.uniform(0, 1, (h, 1)) - 0.5)
+    p = np.pad(signal, ((0, 0), (6, 6)), mode="edge")
+    i = np.zeros_like(signal)
+    q = np.zeros_like(signal)
+    phase = subcarrier(w + 12, h, start=-6)
+    for off in range(-6, 7):
+        wt = 0.5 if abs(off) == 6 else 1.0
+        s = p[:, 6 + off : 6 + off + w]
+        ph = phase[:, 6 + off : 6 + off + w] + wobble
+        i += wt * s * np.cos(ph)
+        q += wt * s * np.sin(ph)
+    return np.stack([y, i / 6, q / 6], axis=2)
+
+
+def tape(yiq: np.ndarray, alpha: np.ndarray, k: Knobs, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """The deck on the way back out: wobbling lines, soft luma with a halo,
+    chroma smeared, late and blended with the line above, noise and snow."""
+    h, w = alpha.shape
+    luma_sigma, chroma_sigma = TAPE_SPEEDS[k.tape]
+    lines = np.arange(h, dtype=np.float32)
+    offsets = k.edge_wave * fbm(lines * 0.03 + rng.uniform(0, 100), rng)
+    offsets += k.line_jitter * (rng.uniform(0, 1, h) - 0.5) * 2
+    yiq = shift_lines(yiq, offsets)
+    alpha = shift_lines(alpha, offsets)
+
+    luma = convolve(yiq[..., 0], gauss(luma_sigma), 1)
+    wide = convolve(yiq[..., 0], gauss(luma_sigma * 3), 1)
+    luma = luma + k.sharpen * (luma - wide)
+    alpha = convolve(alpha, gauss(luma_sigma), 1)
+
+    chroma = convolve(yiq[..., 1:], gauss(chroma_sigma), 1)
+    if k.chroma_delay:
+        chroma = shift_lines(chroma, np.full(h, k.chroma_delay, np.float32))
+    chroma[1:] = 0.5 * (chroma[1:] + chroma[:-1])
+    chroma[rng.uniform(0, 1, h) < k.chroma_loss] = 0
+
+    luma += k.luma_noise * (rng.uniform(0, 1, (h, w)) - 0.5) * alpha
+    if k.snow:
+        luma += snow(h, w, k.snow, rng) * alpha
+    return np.concatenate([luma[..., None], chroma], axis=2), alpha
+
+
+def snow(h: int, w: int, chance: float, rng: np.random.Generator) -> np.ndarray:
+    """Specks: each stretch of 24 samples may hold one, a bright dot that
+    trails off to the right."""
+    stretch = 24
+    out = np.zeros((h, w), np.float32)
+    x = np.arange(w, dtype=np.float32)
+    for line in range(h):
+        for s in np.nonzero(rng.uniform(0, 1, w // stretch + 1) < chance)[0]:
+            start = (s + rng.uniform()) * stretch
+            d = x - start
+            tail = 1.5 + 6 * rng.uniform()
+            out[line] += np.where(d >= 0, np.exp(-np.maximum(d, 0) / tail), 0) * (0.4 + 0.6 * rng.uniform())
+    return out
+
+
+def screen(a: np.ndarray, lines: int, k: Knobs) -> np.ndarray:
+    """Faint gaps between the lines (one field's worth), darker corners."""
+    h, w = a.shape[:2]
+    out = a.copy()
+    if k.scanlines:
+        y = (np.arange(h, dtype=np.float32) + 0.5) / h * lines * 0.5
+        d = np.abs(np.modf(y)[0] - 0.5) * 2
+        out[..., :3] *= (1 - k.scanlines * d * d)[:, None, None]
+    if k.vignette:
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        c = (xx / w - 0.5) ** 2 + (yy / h - 0.5) ** 2
+        out[..., :3] *= (1 - k.vignette * c * 2)[..., None]
+    return out
+
+
+def deck(a: np.ndarray, k: Knobs, rng: np.random.Generator) -> np.ndarray:
+    h, w = a.shape[:2]
+    sw = max(8, round(w * k.lines / h * 720 / 640))
+    sig = resize(a, (sw, k.lines), Image.BOX if k.lines < h else Image.BICUBIC)
+    yiq = decode(encode(sig, k, rng), k, rng)
+    yiq, alpha = tape(yiq, sig[..., 3], k, rng)
+    rgb = yiq @ TO_RGB.T
+    out = np.concatenate([rgb, alpha[..., None]], axis=2)
+    out = resize(out, (w, h), Image.BICUBIC)
+    return screen(out, k.lines, k)
+
+
+# --- film -------------------------------------------------------------------
+
+
+def shift(a: np.ndarray, dx: float, dy: float) -> np.ndarray:
+    """Move the picture by a fraction of a sample, edges extended."""
+    h, w = a.shape[:2]
+    a = shift_lines(a, np.full(h, dx, np.float32))
+    return np.swapaxes(shift_lines(np.swapaxes(a, 0, 1), np.full(w, dy, np.float32)), 0, 1)
+
+
+def dust(h: int, w: int, rate: float, rng: np.random.Generator) -> np.ndarray:
+    """Specks and the odd hair: positive where dirt on the negative printed
+    white, negative where dirt on the print shows dark."""
+    out = np.zeros((h, w), np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    for _ in range(rng.poisson(rate * h * w / 6000)):
+        cy, cx = rng.uniform(0, h), rng.uniform(0, w)
+        r = rng.uniform(0.35, 1.3)
+        sign = 1 if rng.uniform() < 0.6 else -1
+        out += sign * rng.uniform(0.35, 0.9) * np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * r * r))
+    for _ in range(rng.poisson(rate * 0.6)):
+        # A hair: a short random walk, drawn as a chain of tiny dots.
+        y, x = rng.uniform(0, h), rng.uniform(0, w)
+        angle = rng.uniform(0, 2 * np.pi)
+        sign = 1 if rng.uniform() < 0.5 else -1
+        for _ in range(int(rng.uniform(15, 45))):
+            angle += rng.normal(0, 0.25)
+            y, x = y + np.sin(angle) * 0.7, x + np.cos(angle) * 0.7
+            iy, ix = int(y), int(x)
+            if 0 <= iy < h and 0 <= ix < w:
+                out[iy, ix] += sign * 0.55
+    return blur(out, 0.4)
+
+
+def scratch(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
+    """One thin vertical scratch, wandering a little, brighter in places."""
+    out = np.zeros((h, w), np.float32)
+    x0 = rng.uniform(0.1, 0.9) * w
+    xs = x0 + np.cumsum(rng.normal(0, 0.08, h))
+    strength = 0.25 + 0.35 * (fbm(np.arange(h, dtype=np.float32) * 0.05 + rng.uniform(0, 50), rng) + 1) / 2
+    for y in range(h):
+        ix = int(xs[y])
+        if 0 <= ix < w:
+            out[y, ix] = strength[y]
+    return blur(out, 0.35)
+
+
+def print_film(a: np.ndarray, k: Knobs, rng: np.random.Generator) -> np.ndarray:
+    """A faded 16mm print: gate weave, soft optics, the colour drifting to
+    magenta and orange with warm lifted blacks, dye-cloud grain, dust, hairs
+    and maybe a scratch, all at the size of the signal's lines."""
+    h, w = a.shape[:2]
+    sw = max(8, round(w * k.lines / h))
+    sig = resize(a, (sw, k.lines), Image.BOX if k.lines < h else Image.BICUBIC)
+    if k.weave:
+        sig = shift(sig, *rng.normal(0, k.weave, 2))
+    sig = blur(sig, 0.5)
+    alpha = sig[..., 3:].clip(0, 1)
+    rgb = np.where(alpha > 1e-3, sig[..., :3] / np.maximum(alpha, 1e-3), 0)
+    f = k.fade
+    y = rgb @ TO_YIQ[0]
+    rgb = y[..., None] + (rgb - y[..., None]) * (1 - 0.22 * f)
+    rgb = rgb * (1 - 0.14 * f) + np.array([0.10, 0.065, 0.05], np.float32) * f
+    rgb = rgb * (1 + np.array([0.035, -0.025, -0.07], np.float32) * f)
+    y = rgb @ TO_YIQ[0]
+    if k.grain:
+        mono = blur(rng.normal(0, 1, (k.lines, sw, 1)).astype(np.float32), 0.6)
+        dye = blur(rng.normal(0, 1, (k.lines, sw, 3)).astype(np.float32), 0.6)
+        g = 0.65 * mono / (mono.std() or 1) + 0.35 * dye / (dye.std() or 1)
+        weight = np.maximum(4 * y * (1 - y), 0.35)[..., None]
+        rgb = rgb + g * k.grain * weight
+    marks = np.zeros((k.lines, sw), np.float32)
+    if k.dust:
+        marks += dust(k.lines, sw, k.dust, rng)
+    if k.scratch and rng.uniform() < k.scratch:
+        marks += scratch(k.lines, sw, rng)
+    rgb = rgb + marks[..., None] * np.array([1.0, 0.97, 0.92], np.float32)
+    out = np.concatenate([rgb * alpha, alpha], axis=2)
+    out = resize(out, (w, h), Image.BICUBIC)
+    if k.vignette:
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        c = (xx / w - 0.5) ** 2 + (yy / h - 0.5) ** 2
+        out[..., :3] *= (1 - k.vignette * c * 2)[..., None]
+    return out
+
+
+# --- extras -----------------------------------------------------------------
+
+
+def rotate(a: np.ndarray, deg: float, opaque: bool) -> np.ndarray:
+    h, w = a.shape[:2]
+    if opaque:
+        r = np.stack([np.asarray(plane(a[..., i]).rotate(deg, Image.BICUBIC), np.float32) for i in range(4)], axis=2)
+        m = int(np.ceil(max(w, h) * np.sin(np.radians(abs(deg))))) + 1
+        return resize(r[m : h - m, m : w - m], (w, h), Image.LANCZOS)
+    return np.stack(
+        [np.asarray(plane(a[..., i]).rotate(deg, Image.BICUBIC, expand=True), np.float32) for i in range(4)],
+        axis=2,
+    )
+
+
+def opaque_rgb(a: np.ndarray) -> tuple[Image.Image, Image.Image]:
+    im = unpremultiply(a)
+    alpha = im.getchannel("A")
+    flat = Image.new("RGB", im.size, (128, 128, 128))
+    flat.paste(im.convert("RGB"), mask=alpha)
+    return flat, alpha
+
+
+def with_alpha(rgb: Image.Image, alpha: Image.Image) -> np.ndarray:
+    rgb = rgb.convert("RGB")
+    rgb.putalpha(alpha)
+    return premultiply(rgb)
+
+
+def quantise(a: np.ndarray, colors: int) -> np.ndarray:
+    rgb, alpha = opaque_rgb(a)
+    q = rgb.quantize(colors=colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
+    return with_alpha(q, alpha)
+
+
+def jpeg(a: np.ndarray, quality: int) -> np.ndarray:
+    rgb, alpha = opaque_rgb(a)
+    buf = io.BytesIO()
+    rgb.save(buf, "JPEG", quality=quality, subsampling=2)
+    return with_alpha(Image.open(buf), alpha)
+
+
+def scan(a: np.ndarray, amount: float, rng: np.random.Generator) -> np.ndarray:
+    """Print and scan: a warm cast, paper tooth, the optics' blur, the
+    scanner's sharpening and its JPEG."""
+    h, w = a.shape[:2]
+    out = a.copy()
+    mul = 1 + (np.array([1.02, 0.99, 0.96]) - 1) * amount
+    out[..., :3] = out[..., :3] * mul + np.array([2, 1, -3]) / 255 * amount * a[..., 3:]
+    paper = rng.normal(0, 1, (h // 3 + 1, w // 3 + 1)).astype(np.float32)
+    paper = np.asarray(plane(paper).resize((w, h), Image.BICUBIC), np.float32)
+    out[..., :3] *= (1 + paper * 0.015 * amount)[..., None]
+    out = blur(out.clip(0, 1), 0.6)
+    out = out + 0.7 * (out - blur(out, 1.0))
+    return jpeg(out.clip(0, 1), 82)
+
+
+def film(a: np.ndarray, sigma: float, size: float, rng: np.random.Generator) -> np.ndarray:
+    """Soft clumps of grain, strongest in the midtones, the same in every channel."""
+    h, w = a.shape[:2]
+    g = rng.normal(0, 1, (max(2, int(h / size)), max(2, int(w / size)))).astype(np.float32)
+    g = np.asarray(plane(g).resize((w, h), Image.BICUBIC), np.float32)
+    g /= g.std() or 1
+    alpha = a[..., 3:]
+    y = (a[..., :3] / np.maximum(alpha, 1e-3)) @ TO_YIQ[0]
+    weight = np.maximum(4 * y * (1 - y), 0.3)
+    out = a.copy()
+    out[..., :3] += (g * weight * sigma / 255)[..., None] * alpha
+    return out
+
+
+# --- driver -----------------------------------------------------------------
+
+
+def run(im: Image.Image, k: Knobs, rng: np.random.Generator) -> tuple[Image.Image, float]:
+    opaque = "A" not in im.getbands() or im.getchannel("A").getextrema()[0] == 255
+    a = premultiply(im)
+    lo, hi = k.rotate
+    deg = float(rng.uniform(lo, hi) * rng.choice([-1, 1])) if hi > 0 else 0.0
+    if deg:
+        a = rotate(a, deg, opaque)
+    a = (print_film(a, k, rng) if k.medium == "film" else deck(a, k, rng)).clip(0, 1)
+    if k.colors:
+        a = quantise(a, k.colors)
+    if k.scan:
+        a = scan(a, k.scan, rng)
+    if k.film:
+        a = film(a, k.film, k.film_size, rng).clip(0, 1)
+    for q in k.jpeg:
+        a = jpeg(a, q)
+    out = unpremultiply(a)
+    return (out.convert("RGB") if opaque else out), deg
+
+
+def floats(s: str) -> tuple[float, float]:
+    parts = [float(x) for x in s.split(",")]
+    return (parts[0], parts[-1])
+
+
+def ints(s: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in s.split(",") if x)
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("path", type=Path, nargs="+")
+    p.add_argument("-s", "--strength", type=float, default=1.0, help="scale the tape's damage (default 1)")
+    p.add_argument("-o", "--output", type=Path, help="output file (one input, one variant)")
+    p.add_argument("-d", "--outdir", type=Path, help="write <stem>-vhs[-N].<ext> here (default: next to the input)")
+    p.add_argument("-n", "--variants", type=int, default=1, help="variants per input")
+    p.add_argument("--seed", type=int, help="random seed (default: a new one each run)")
+    p.add_argument("--flatten", metavar="COLOUR", help="put a cut-out on this background first")
+    p.add_argument("--margin", type=float, default=0.08, help="with --flatten: margin around it, fraction of its size")
+    p.add_argument("--format", help="output extension, e.g. png or webp (default: the input's)")
+    p.add_argument("--quality", type=int, default=92, help="quality when writing webp or jpg")
+    p.add_argument("-m", "--medium", choices=("vhs", "film"), help="vhs: the tape deck (default); film: a faded 16mm print")
+    f = p.add_argument_group("film")
+    f.add_argument("--fade", type=float, help="colour drift to magenta and orange, warm blacks")
+    f.add_argument("--grain", type=float, help="dye-cloud grain on 0..1")
+    f.add_argument("--dust", type=float, help="dust and hairs, as a rate")
+    f.add_argument("--scratch", type=float, help="chance of a vertical scratch")
+    f.add_argument("--weave", type=float, help="gate weave in signal samples")
+    g = p.add_argument_group("the deck")
+    g.add_argument("--rotate", type=floats, help="MIN,MAX degrees, random sign; one number = fixed; 0 = off")
+    g.add_argument("--lines", type=int, help="signal lines over the picture's height: the dpi knob (default 240)")
+    g.add_argument("--tape", choices=TAPE_SPEEDS, help="tape speed: sp keeps the most detail, ep the least")
+    g.add_argument("--saturation", type=float)
+    g.add_argument("--composite-noise", type=float)
+    g.add_argument("--phase-noise", type=float, help="radians of hue wobble per line")
+    g.add_argument("--sharpen", type=float, help="edge enhancement halo")
+    g.add_argument("--chroma-delay", type=float, help="samples the colour runs late")
+    g.add_argument("--edge-wave", type=float, help="samples of slow sideways wobble")
+    g.add_argument("--line-jitter", type=float, help="samples of random sideways jitter")
+    g.add_argument("--luma-noise", type=float)
+    g.add_argument("--chroma-loss", type=float, help="chance a line loses its colour")
+    g.add_argument("--snow", type=float, help="chance of a speck per 24 samples")
+    g.add_argument("--scanlines", type=float)
+    g.add_argument("--vignette", type=float)
+    x = p.add_argument_group("extras")
+    x.add_argument("--colors", type=int, help="palette size with dither; 0 = off")
+    x.add_argument("--scan", type=float, help="print-and-scan amount; 0 = off")
+    x.add_argument("--film", type=float, help="grain sigma on 0..255 on the final pixels")
+    x.add_argument("--film-size", type=float, help="grain clump size in px")
+    x.add_argument("--jpeg", type=ints, help="comma-separated qualities, one JPEG generation each; '' = none")
+    args = p.parse_args()
+    if args.output and (len(args.path) > 1 or args.variants > 1):
+        p.error("-o takes one input and one variant; use -d for more")
+    return args
+
+
+def main() -> None:
+    args = parse_args()
+    knobs = Knobs()
+    for f in fields(Knobs):
+        v = getattr(args, f.name, None)
+        if v is not None:
+            setattr(knobs, f.name, v)
+    knobs = strengthen(knobs, args.strength)
+    seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**31)
+    rng = np.random.default_rng(seed)
+    for path in args.path:
+        im = Image.open(path)
+        im.load()
+        if args.flatten:
+            rgba = im.convert("RGBA")
+            m = int(max(im.size) * args.margin)
+            bg = Image.new("RGB", (im.width + 2 * m, im.height + 2 * m), ImageColor.getrgb(args.flatten))
+            bg.paste(rgba, (m, m), mask=rgba.getchannel("A"))
+            im = bg
+        for i in range(args.variants):
+            out, deg = run(im, knobs, rng)
+            ext = "." + args.format.lstrip(".") if args.format else path.suffix
+            if args.output:
+                dst = args.output
+            else:
+                suffix = f"-vhs-{i + 1}" if args.variants > 1 else "-vhs"
+                dst = (args.outdir or path.parent) / f"{path.stem}{suffix}{ext}"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.suffix.lower() in (".webp", ".jpg", ".jpeg"):
+                out.save(dst, quality=args.quality)
+            else:
+                out.save(dst)
+            print(f"{dst}  rotate {deg:+.2f}°  seed {seed}")
+
+
+if __name__ == "__main__":
+    main()
