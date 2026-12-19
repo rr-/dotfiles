@@ -140,6 +140,9 @@ class Watcher:
         self.lock = threading.Lock()
         self.ready: set[str] = set()
         self.stopped = threading.Event()
+        # stop() writes here, so that a select on inotify ends at once
+        # instead of at its timeout, and quitting does not wait on it.
+        self.wake_r, self.wake_w = os.pipe()
         self.thread: threading.Thread | None = None
         # What each watch is on, and the kind a change there is.
         self.watches: dict[int, tuple[Path, str]] = {}
@@ -282,11 +285,16 @@ class Watcher:
 
     def stop(self) -> None:
         self.stopped.set()
+        os.write(self.wake_w, b"x")
         if self.thread is not None:
             self.thread.join(timeout=1)
         if self.inotify is not None:
             self.inotify.close()
             self.inotify = None
+        if self.thread is None or not self.thread.is_alive():
+            # A thread still in a slow version poll keeps the pipe.
+            os.close(self.wake_r)
+            os.close(self.wake_w)
 
     def watch(self) -> None:
         pending: set[str] = set()
@@ -320,8 +328,9 @@ class Watcher:
         if self.inotify is None:
             self.stopped.wait(timeout)
             return False, set()
-        ready, _, _ = select.select([self.inotify.fd], [], [], timeout)
-        if not ready:
+        fds = [self.inotify.fd, self.wake_r]
+        ready, _, _ = select.select(fds, [], [], timeout)
+        if self.inotify.fd not in ready:
             return False, set()
         events = self.inotify.read()
         kinds = set()
