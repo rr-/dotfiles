@@ -1,0 +1,138 @@
+#!/usr/bin/env -S uv run --script
+#
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "numpy==2.5.5",
+#     "opencv-contrib-python==5.1.0.95",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "2026-12-09T00:00:00Z"
+# ///
+"""Clean the blotches out of a flat illustration: the faint gradients,
+mottling and colour noise that image generators leave in areas meant to be
+one colour, without touching the drawing.
+
+  median filter -> mean-shift filter (edge preserving) -> alpha put back
+
+A small median removes speckle; mean shift then pulls every pixel towards
+the colour of its neighbourhood, within a spatial and a colour radius, so
+areas settle to one colour while edges between different colours stay
+sharp. Unlike quantising to a palette, colours stay continuous: soft
+shading stays soft instead of breaking into new blotches.
+
+Transparency is kept: hidden colours under alpha 0 are inpainted first, so
+they cannot bleed into the visible edges, and the alpha is copied back
+unchanged.
+
+The presets and the method follow carlosplanchon/deblotch (Apache-2.0).
+
+  deblotch lily.png                   # -> lily-deblotch.png, preset flat
+  deblotch lily.png -p aggressive     # stronger, may eat fine detail
+  deblotch *.png -d clean/            # a batch
+  deblotch lily.png --color 24 --passes 2 -o out.png
+"""
+
+import argparse
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Settings:
+    median: int  # odd kernel size; 0 or 1 = off
+    spatial: int  # mean-shift spatial radius, px
+    color: int  # mean-shift colour radius
+    levels: int = 1  # mean-shift pyramid levels
+    passes: int = 1
+
+
+PRESETS = {
+    "subtle": Settings(median=3, spatial=8, color=12),
+    "flat": Settings(median=3, spatial=10, color=18),
+    "aggressive": Settings(median=3, spatial=12, color=28),
+}
+
+
+def deblotch(
+    bgr: np.ndarray, alpha: np.ndarray | None, s: Settings
+) -> np.ndarray:
+    if alpha is not None and (alpha == 0).any():
+        # hidden colours are arbitrary; make them follow the visible ones
+        bgr = cv2.inpaint(
+            bgr, (alpha == 0).astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA
+        )
+    if s.median >= 3:
+        bgr = cv2.medianBlur(bgr, s.median | 1)
+    for _ in range(s.passes):
+        bgr = cv2.pyrMeanShiftFiltering(
+            bgr, sp=s.spatial, sr=s.color, maxLevel=s.levels
+        )
+    return bgr
+
+
+def output_path(path: Path, args: argparse.Namespace) -> Path:
+    if args.output:
+        return args.output
+    folder = args.outdir or path.parent
+    return folder / f"{path.stem}-deblotch{path.suffix}"
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("path", type=Path, nargs="+")
+    p.add_argument("-p", "--preset", choices=PRESETS, default="flat")
+    p.add_argument(
+        "-o", "--output", type=Path, help="output file (one input only)"
+    )
+    p.add_argument(
+        "-d",
+        "--outdir",
+        type=Path,
+        help="write <stem>-deblotch.<ext> here (default: next to the input)",
+    )
+    p.add_argument("--median", type=int, help="median kernel, odd; 0 = off")
+    p.add_argument(
+        "--spatial", type=int, help="mean-shift spatial radius in px"
+    )
+    p.add_argument("--color", type=int, help="mean-shift colour radius")
+    p.add_argument("--passes", type=int, help="mean-shift passes")
+    args = p.parse_args()
+    if args.output and len(args.path) > 1:
+        p.error("--output takes one input")
+
+    settings = PRESETS[args.preset]
+    overrides = {
+        k: v
+        for k in ("median", "spatial", "color", "passes")
+        if (v := getattr(args, k)) is not None
+    }
+    settings = replace(settings, **overrides)
+
+    if args.outdir:
+        args.outdir.mkdir(parents=True, exist_ok=True)
+    for path in args.path:
+        image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if image is None:
+            raise SystemExit(f"deblotch: cannot read {path}")
+        if image.ndim == 2:
+            image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        alpha = image[..., 3] if image.shape[2] == 4 else None
+        cleaned = deblotch(
+            np.ascontiguousarray(image[..., :3]), alpha, settings
+        )
+        if alpha is not None:
+            cleaned = np.dstack([cleaned, alpha])
+        out = output_path(path, args)
+        if out.resolve() == path.resolve():
+            raise SystemExit(f"deblotch: {out} would overwrite its input")
+        cv2.imwrite(str(out), cleaned)
+        print(f"{path} -> {out}")
+
+
+if __name__ == "__main__":
+    main()
