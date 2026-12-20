@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Make an image generator's picture pass as a scan of a printed one,
+while keeping it sharp enough for the web.
+
+  deblotch -> vhs at 2x (print-and-scan, grain, JPEG generations)
+  -> back to size, sharpen -> grain and JPEG generations at the final size
+  -> lossy WebP
+
+Each step is a tool of its own: bin/img/deblotch cleans the generator's
+mottling out of flat areas; bin/img/vhs, with its tape turned off, does the
+print-and-scan, the dye grain and the JPEG generations. It runs at twice the
+size and is scaled down after, so its blur halves while its traces stay.
+The final grain and JPEG round runs at the final size, without vhs, which
+would blur the lines again.
+
+Feed it the picture at the size it will be shown at: the traces are made
+for that size. Transparency is kept: the grain and the JPEG generations go
+through the colours on a flat background, and the alpha is put back after.
+
+Don't denoise the result: a smoothed picture reads as edited again.
+
+  deai lily.png                    # -> lily-deai.webp
+  deai *.png -d out/               # a batch
+  deai lily.png --no-deblotch      # already clean
+  deai lily.png --seed 7 -o x.webp
+
+Needs ImageMagick (magick) on the path.
+"""
+
+import argparse
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEBLOTCH = HERE / "deblotch"
+VHS = HERE / "vhs"
+
+# vhs with the tape itself off: no rotation, scan lines, vignette, colour or
+# sharpening of its own, and as many lines as the picture has pixels
+TAPE_OFF = [
+    *("-s", "0", "--rotate", "0", "--scanlines", "0", "--vignette", "0"),
+    *("--saturation", "1", "--sharpen", "0"),
+]
+SHARPEN = "0x1+1.3+0.02"
+# (noise, JPEG quality) rounds at the final size
+ROUNDS = [(0.35, 86), (0.3, 90), (0.0, 84)]
+
+
+def run(*cmd: str | Path) -> None:
+    subprocess.run([str(c) for c in cmd], check=True, stdout=subprocess.DEVNULL)
+
+
+def size(path: Path) -> tuple[int, int]:
+    out = subprocess.run(
+        ["magick", "identify", "-format", "%w %h", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    return int(out[0]), int(out[1])
+
+
+def deai(src: Path, dst: Path, args: argparse.Namespace) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        w, h = size(src)
+        base = t / "base.png"
+        run("magick", src, "-alpha", "on", base)
+        if not args.no_deblotch:
+            run(DEBLOTCH, base, "-o", t / "clean.png")
+            base = t / "clean.png"
+
+        run("magick", base, "-resize", "200%", t / "big.png")
+        run(
+            VHS, t / "big.png", *TAPE_OFF,
+            "--scan", str(args.scan), "--film", str(args.film),
+            "--film-size", str(args.film_size), "--jpeg", "82,88,85,90",
+            "--lines", str(h * 2), "--seed", str(args.seed),
+            "-o", t / "big-scan.png",
+        )  # fmt: skip
+        run(
+            "magick", t / "big-scan.png", "-resize", f"{w}x{h}!",
+            "-unsharp", SHARPEN, t / "scan.png",
+        )  # fmt: skip
+
+        # grain and JPEG generations on the colours, alpha kept aside
+        run("magick", t / "scan.png", "-alpha", "extract", t / "alpha.png")
+        current = t / "scan.png"
+        for i, (noise, quality) in enumerate(ROUNDS):
+            nxt = t / f"round{i}.jpg"
+            cmd = ["magick", current, "-background", args.background]
+            cmd += ["-alpha", "remove", "-alpha", "off"]
+            if noise:
+                cmd += ["-attenuate", str(noise * args.grain), "+noise", "Gaussian"]
+            run(*cmd, "-quality", str(quality), nxt)
+            current = nxt
+        final = t / "final.png"
+        run(
+            "magick", current, t / "alpha.png",
+            "-compose", "CopyOpacity", "-composite", final,
+        )  # fmt: skip
+
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.suffix.lower() == ".png":
+            shutil.copy(final, dst)
+        else:
+            run(
+                "magick", final, "-quality", str(args.quality),
+                "-define", "webp:alpha-quality=100", dst,
+            )  # fmt: skip
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("path", type=Path, nargs="+")
+    p.add_argument("-o", "--output", type=Path, help="output file (one input)")
+    p.add_argument(
+        "-d", "--outdir", type=Path, help="write <stem>-deai.webp here"
+    )
+    p.add_argument("--seed", type=int, default=5)
+    p.add_argument("--quality", type=int, default=90, help="WebP/JPEG quality")
+    p.add_argument(
+        "--background",
+        default="#f3eee6",
+        help="colour under transparent areas during the JPEG rounds",
+    )
+    p.add_argument("--no-deblotch", action="store_true")
+    p.add_argument("--scan", type=float, default=1.2, help="print-and-scan at 2x")
+    p.add_argument("--film", type=float, default=7, help="dye grain at 2x")
+    p.add_argument("--film-size", type=float, default=1.6, help="grain clump size")
+    p.add_argument(
+        "--grain", type=float, default=1.0, help="scale the final grain rounds"
+    )
+    args = p.parse_args()
+    if args.output and len(args.path) > 1:
+        p.error("--output takes one input")
+    for path in args.path:
+        dst = args.output or (args.outdir or path.parent) / f"{path.stem}-deai.webp"
+        deai(path, dst, args)
+        print(f"{path} -> {dst}")
+
+
+if __name__ == "__main__":
+    main()
