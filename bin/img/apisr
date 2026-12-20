@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Clean an anime illustration with APISR (anime production-inspired
+# super-resolution, 4x GRL GAN) on the desktop's GPU: sharper cel lines,
+# flat fills, no generator mush. Transparency is kept: the colours run on a
+# paper background and the alpha is scaled up on its own.
+#
+#   apisr in.png out.png          # 4x the size
+#
+# The install is on the desktop (ssh desktop) in APISR_DIR, with its venv
+# and the weights in APISR-main/pretrained; apisr-infer.py next to this
+# script is copied there on every run. It needs about 11.6 GB of the GPU
+# for a 1088 px picture; scale the input down first if it runs out.
+set -euo pipefail
+[ $# -eq 2 ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+APISR_DIR=${APISR_DIR:-C:/Users/laura/agents-temp/apisr}
+dos=${APISR_DIR//\//\\}
+here=$(dirname "$(readlink -f "$0")")
+id=apisr-$$-$(date +%s)
+quiet() { grep -v 'post-quantum\|store now\|openssh.com\|upgraded\|FutureWarning\|warnings.warn' >&2 || true; }
+# scp wants forward slashes on Windows, cmd wants backslashes
+scp -q "$here/apisr-infer.py" "desktop:$APISR_DIR/APISR-main/run_apisr.py" 2> >(quiet)
+scp -q "$1" "desktop:$APISR_DIR/in/$id.png" 2> >(quiet)
+ssh desktop "cd /d $dos\\APISR-main && ..\\venv\\Scripts\\python.exe run_apisr.py ..\\in\\$id.png ..\\out\\$id.png GRL 4 1" 2>&1 | quiet
+scp -q "desktop:$APISR_DIR/out/$id.png" "$2" 2> >(quiet)
+ssh desktop "del $dos\\in\\$id.png $dos\\out\\$id.png" 2>&1 | quiet
+echo "$1 -> $2"
