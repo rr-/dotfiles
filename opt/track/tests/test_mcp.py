@@ -165,6 +165,8 @@ class RemoteToolTests(unittest.TestCase):
     def test_reads_bury_and_sync(self) -> None:
         text = self.call("track_now")
         self.assertIn("🔴✗ nh    repo!12  pipeline failed", str(text))
+        elsewhere = self.call("track_now", project="no-such-project")
+        self.assertNotIn("repo!12", str(elsewhere))
         item = self.call("track_item", key="!12")
         self.assertEqual(item["whose"]["reason"], "ci")  # type: ignore[index]
         items = self.call("track_items", kind="mr")

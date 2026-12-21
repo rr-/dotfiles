@@ -75,13 +75,19 @@ def register(server: FastMCP, store: Store) -> None:
             pass
 
     @server.tool(annotations=READ_ONLY)
-    def track_now(identity: str | None = None, everything: bool = False) -> str:
+    def track_now(
+        identity: str | None = None,
+        everything: bool = False,
+        project: str | None = None,
+    ) -> str:
         """What waits on whom, most pressing first: the user's red items
         (everything=True adds blue and yellow, buried items and MRs the user
         approved as a reviewer), local plans and remote tickets and MRs
-        alike, one line each with its mark and age."""
+        alike, one line each with its mark and age. project keeps only one
+        project's tab (its plan and the remote items routed to it), as
+        `track NAME` does."""
         warm()
-        lines = now_lines(store, cfg(), identity, everything)
+        lines = now_lines(store, cfg(), identity, everything, project or None)
         out = [
             f"{ln.glyph} {ln.who:5} {ln.place}  {ln.text}  {ln.age}".rstrip()
             for ln in lines

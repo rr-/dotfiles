@@ -87,7 +87,8 @@ track_decisions [status]          decisions, one line each
 track_decision_answer id answer   the user's answer given in chat
 track_decision_reply id text      your message under an open decision
 track_decision_withdraw id why    a question that no longer needs the user
-track_now [everything]            what waits on whom, plans and remotes together
+track_now [everything project]    what waits on whom, plans and remotes together;
+                                  project keeps one project's tab only
 track_items [kind state query] / track_item key   the remote cache with states and links
 track_sync                        start a background sync; returns at once
 track_refresh key                 fetch one item now (10 s), or start tracking one by URL
