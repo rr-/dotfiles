@@ -450,6 +450,9 @@ class SqliteStore:
         # What memo() keeps, and the database's version it was read at.
         self.memos: dict[Any, Any] = {}
         self.memo_version: tuple[int, int] | None = None
+        # What stamp() last said, and the database's version it was read at.
+        self.stamped: tuple[Any, ...] = ()
+        self.stamp_version: tuple[int, int] | None = None
         # Writes are watched once migrated: the triggers name its columns.
         self.watching = False
         self.migrate()
@@ -464,15 +467,55 @@ class SqliteStore:
         result is shared, so callers must not change it."""
         if self.db.in_transaction:
             return compute()
-        version = (
-            self.db.execute("PRAGMA data_version").fetchone()[0],
-            self.db.total_changes,
-        )
+        version = self.version()
         if version != self.memo_version:
             self.memo_version, self.memos = version, {}
         if key not in self.memos:
             self.memos[key] = compute()
         return self.memos[key]
+
+    def version(self) -> tuple[int, int]:
+        """Moves whenever the database changes: another connection commits
+        (data_version) or this one writes (total_changes)."""
+        return (
+            self.db.execute("PRAGMA data_version").fetchone()[0],
+            self.db.total_changes,
+        )
+
+    def stamp(self) -> tuple[Any, ...]:
+        """Moves when what a reader shows may have changed: an event (every
+        change to an item writes one), a link, a thread or message, a claim,
+        a connector's state, a fact in meta, or a session's status. Not on
+        what churns while agents work: a session's last activity, folder,
+        branch and doing (hooks write them on every tool call), a sync
+        writing back what it already had. A reader looks at those again on
+        its own clock. Asked only when the database changed."""
+        version = self.version()
+        if version == self.stamp_version:
+            return self.stamped
+        counts = self.db.execute(
+            "SELECT (SELECT MAX(id) FROM events),"
+            " (SELECT MAX(id) FROM items), (SELECT COUNT(*) FROM items),"
+            " (SELECT COUNT(*) FROM threads), (SELECT MAX(id) FROM threads),"
+            " (SELECT COUNT(*) FROM threads WHERE status = 'open'),"
+            " (SELECT COUNT(*) FROM messages), (SELECT MAX(id) FROM messages)"
+        ).fetchone()
+        rows = (
+            # A sync drops and adds its links again: what, not when.
+            "SELECT COUNT(*), TOTAL(item), TOTAL(LENGTH(other)),"
+            " TOTAL(LENGTH(via)), TOTAL(LENGTH(title)) FROM links",
+            "SELECT project, slug, session FROM claims ORDER BY project, slug",
+            "SELECT * FROM sync_state ORDER BY connector",
+            "SELECT * FROM meta ORDER BY key",
+            "SELECT id, harness, agent, thread, pid, item, pane, status"
+            " FROM sessions ORDER BY id",
+        )
+        self.stamp_version = version
+        self.stamped = (
+            tuple(counts),
+            *(tuple(map(tuple, self.db.execute(sql))) for sql in rows),
+        )
+        return self.stamped
 
     def migrate(self) -> None:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
