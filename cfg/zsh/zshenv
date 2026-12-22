@@ -74,7 +74,8 @@ j() {
     fi
 }
 # OldCastle fansub tools, run in the current directory: oc mux 05
-alias oc='just -f ~/work/oc/tools/justfile'
+alias oc='just -f ~/oc/tools/justfile'
+hash -d oc=~/oc
 # bubblesub2 from its checkout, at its locked versions, plus the pinned
 # requirements of each plugin in its config: bsub en-05.ass
 bsub() {

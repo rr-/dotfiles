@@ -1,6 +1,6 @@
 ---
 name: bubblesub2-headless
-description: Run bubblesub2's ex commands and plugins (:time2, :transcribe, :translate, the editor's checks) on .bsub files without its UI. Use when working on subtitles in ~/work/oc (the subs repo's .bsub files) or in ~/work/priv/bubblesub2 and a task needs what the editor does — timing lines with a plugin, transcribing, listing problems, running an ex command — rather than a plain edit to the file.
+description: Run bubblesub2's ex commands and plugins (:time2, :transcribe, :translate, the editor's checks) on .bsub files without its UI. Use when working on subtitles in ~/oc (the subs repo's .bsub files) or in ~/work/priv/bubblesub2 and a task needs what the editor does — timing lines with a plugin, transcribing, listing problems, running an ex command — rather than a plain edit to the file.
 ---
 
 # bubblesub2 headless

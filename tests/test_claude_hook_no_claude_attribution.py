@@ -20,7 +20,7 @@ hook = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(hook)
 
 HOME = str(Path.home())
-REPO = f"{HOME}/work/oc/website"
+REPO = f"{HOME}/oc/website"
 TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 PR_LINE = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 

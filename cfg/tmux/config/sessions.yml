@@ -38,4 +38,4 @@ fw:
   - name: oc
     windows:
     - window_name: main
-      cwd: ~/work/oc/subs/
+      cwd: ~/oc/subs/
