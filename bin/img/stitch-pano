@@ -278,6 +278,16 @@ def morph_images_to_fit_control_points(
         print(f"morphing image: {input_file}")
 
         image_name = tmp_dir / f"m{i}.tif"
+        if not control_points_for_imagick[i]:
+            # no control points on this image: nothing to morph it by
+            run(
+                ["magick", input_file, "-compress", "LZW", image_name],
+                check=True,
+            )
+            pto_content = pto_content.replace(
+                str(input_file.absolute()), str(image_name)
+            )
+            continue
         run(
             [
                 "magick",
