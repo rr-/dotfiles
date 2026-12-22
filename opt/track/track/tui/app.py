@@ -40,6 +40,9 @@ STATUS_KEYS = {
     "M-u": "user",
 }
 NEEDS_REASON = ("hold", "none", "user")
+# Seconds between two looks while the store's stamp stays: what is not in
+# the store (tmux windows, git) and ages ("2m") move on their own.
+AGES_EVERY = 60.0
 
 
 def run(
@@ -68,6 +71,7 @@ def run(
     folds: Folds | None = None,
     sessions: Sessions | None = None,
     actions: Actions | None = None,
+    stamp: Callable[[], object] | None = None,
 ) -> None:
     """Opens on the project list, or straight in a project; escape goes back up.
 
@@ -86,7 +90,9 @@ def run(
     (name, value) rows for the panel's grid; sessions, when given, are
     the strip at NOW's end and how g goes to one's window; actions,
     when given, are each row's recommended actions, which a and A run
-    (see Actions).
+    (see Actions); stamp(), when given, moves when the store may show
+    something new, and while it stays the view looks again only on a key
+    that asks, or every AGES_EVERY seconds.
     """
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError(
@@ -125,6 +131,7 @@ def run(
         folds=folds,
         sessions=sessions,
         actions=actions,
+        stamp=stamp,
     )
     if project is not None and tabs is not None:
         app.focus(project)
@@ -256,8 +263,13 @@ class App:
         folds: Folds | None = None,
         sessions: Sessions | None = None,
         actions: Actions | None = None,
+        stamp: Callable[[], object] | None = None,
     ) -> None:
         self.console, self.interval = console, interval
+        # The store's stamp at the last look, and when that look was.
+        self.stamp = stamp
+        self.stamped: object = None
+        self.looked = 0.0
         # The sessions strip at NOW's end, as last listed.
         self.sessions = sessions
         self.strip: list[Strip] = []
@@ -327,6 +339,7 @@ class App:
         self.overview: list[Snapshot] = []
         self.chosen = 0
         self.message = ""
+        # When reload_if_due checks again; 0 looks then whatever the stamp.
         self.next_refresh = 0.0
         self.dirty = True
         self.show_notes = True
@@ -495,14 +508,21 @@ class App:
         self.dirty = True
 
     def reload_if_due(self) -> None:
-        if time.monotonic() < self.next_refresh:
+        """Every interval: follows the theme, ticks, and looks at the store
+        again when it may show something new (see look_due)."""
+        at = time.monotonic()
+        if at < self.next_refresh:
             return
-        self.link_cache = None
+        asked = not self.next_refresh
+        self.next_refresh = at + self.interval
         if self.styles.follow():
             self.dirty = True
         try:
             if self.tick is not None:
                 self.tick()
+            if not self.look_due(at, asked):
+                return
+            self.link_cache = None
             if self.status_line is not None:
                 text = self.status_line()
                 if text != self.status_text:
@@ -548,8 +568,22 @@ class App:
                 self.message, self.dirty = "", True
         except (OSError, ValueError) as error:
             self.message = f"Refresh failed, kept last view: {error}"
-            self.dirty = True
+            # Try again at the next interval, whatever the stamp says.
+            self.stamped, self.dirty = None, True
         self.next_refresh = time.monotonic() + self.interval
+
+    def look_due(self, at: float, asked: bool) -> bool:
+        """Looking again is due when a key asked (next_refresh 0), the
+        store's stamp moved, or AGES_EVERY passed; always without a stamp.
+        Most commits only say an agent is still busy, and one look is
+        dearer than a hundred stamps."""
+        if self.stamp is None:
+            return True
+        stamp = self.stamp()
+        if not asked and stamp == self.stamped and at - self.looked < AGES_EVERY:
+            return False
+        self.stamped, self.looked = stamp, at
+        return True
 
     def note_now(self) -> str:
         project, ticket = self.current()

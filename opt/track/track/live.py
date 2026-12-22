@@ -619,13 +619,15 @@ def live_view(
         ref = messages.post(store, row["id"], text)
         return f"{ref} on {messages.where(row)} waits for an agent in its repository"
 
-    looked: list = [-STRIP_EVERY, []]
+    looked: list = [-STRIP_EVERY, None, []]
 
     def strip() -> list[sessions.Strip]:
-        """The strip, looked at again every STRIP_EVERY seconds."""
-        if time.monotonic() - looked[0] >= STRIP_EVERY:
-            looked[:] = [time.monotonic(), session_strip(store)]
-        return looked[1]
+        """The strip, looked at again when the store's stamp moved, and
+        otherwise at most every STRIP_EVERY seconds."""
+        stamp = store.stamp()
+        if time.monotonic() - looked[0] >= STRIP_EVERY or stamp != looked[1]:
+            looked[:] = [time.monotonic(), stamp, session_strip(store)]
+        return looked[2]
 
     def catch_lines(tab: tabs.Tab) -> list[NowLine]:
         return lines_of(
@@ -690,4 +692,5 @@ def live_view(
             ),
             lambda choice: actions.run(store, cfg, choice),
         ),
+        stamp=store.stamp,
     )

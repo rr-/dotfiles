@@ -567,9 +567,13 @@ whatever the keys say).
 
 ## 9. The live view
 
-`track` in a terminal. It reloads from the store once a second; every
-key's change is one transaction. Keys are vim-like and the same in
-every tab.
+`track` in a terminal. Once a second it asks the store for its stamp
+(`Store.stamp`), which moves with events, links, threads, claims,
+connector state and a session's status, but not with what hooks write
+on every tool call (a session's last activity, folder, doing). It looks
+again when the stamp moved, on a key that changed something, and every
+minute for ages, tmux windows and git. Every key's change is one
+transaction. Keys are vim-like and the same in every tab.
 
 ### 9.1 Tabs and NOW
 

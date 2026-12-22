@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "bin"
 sys.path.insert(0, str(ROOT))
 from track.tui import render as track_ui  # noqa: E402
-from track.tui.app import App  # noqa: E402
+from track.tui.app import AGES_EVERY, App  # noqa: E402
 from track.tui.model import Snapshot, Ticket, View  # noqa: E402
 from track.tui.render import (  # noqa: E402
     PLAIN,
@@ -486,6 +486,84 @@ class AppTests(unittest.TestCase):
         app.next_refresh = 0
         app.reload_if_due()
         self.assertTrue(app.dirty)
+
+    def stamped_app(self) -> tuple[App, list[int], list[str]]:
+        """An open App whose looks are counted, under a stamp the test sets."""
+        loads: list[int] = []
+        stamp = ["a"]
+
+        def load(name: str) -> Snapshot:
+            loads.append(1)
+            return snapshot()
+
+        app = App(
+            Console(file=io.StringIO(), color_system=None),
+            1,
+            lambda: ["demo"],
+            load,
+            lambda name, ticket: "",
+            None,
+            None,
+            stamp=lambda: stamp[0],
+        )
+        app.open("demo")
+        app.next_refresh = 0
+        app.reload_if_due()  # the first look, as the loop's
+        loads.clear()
+        return app, loads, stamp
+
+    def test_an_unchanged_stamp_skips_the_look(self) -> None:
+        app, loads, stamp = self.stamped_app()
+        app.next_refresh = 1.0  # due, not asked
+        app.reload_if_due()
+        self.assertEqual(loads, [])
+        self.assertGreater(app.next_refresh, 1.0)  # checks again an interval on
+        stamp[0] = "b"
+        app.next_refresh = 1.0
+        app.reload_if_due()
+        self.assertEqual(loads, [1])
+
+    def test_a_key_that_asks_looks_whatever_the_stamp(self) -> None:
+        app, loads, stamp = self.stamped_app()
+        app.next_refresh = 0
+        app.reload_if_due()
+        self.assertEqual(loads, [1])
+
+    def test_ages_look_again_after_a_while_unchanged(self) -> None:
+        app, loads, stamp = self.stamped_app()
+        app.looked -= AGES_EVERY
+        app.next_refresh = 1.0
+        app.reload_if_due()
+        self.assertEqual(loads, [1])
+
+    def test_without_a_stamp_every_interval_looks(self) -> None:
+        loads: list[int] = []
+        app = App(
+            Console(file=io.StringIO(), color_system=None),
+            1,
+            lambda: ["demo"],
+            lambda name: loads.append(1) or snapshot(),
+            lambda name, ticket: "",
+            None,
+            None,
+        )
+        app.open("demo")
+        for _ in range(2):
+            app.next_refresh = 1.0
+            app.reload_if_due()
+        self.assertEqual(len(loads), 3)
+
+    def test_a_failed_look_tries_again_at_the_next_interval(self) -> None:
+        app, loads, stamp = self.stamped_app()
+        app.load = lambda name: (_ for _ in ()).throw(OSError("busy"))
+        stamp[0] = "b"
+        app.next_refresh = 1.0
+        app.reload_if_due()
+        self.assertIn("Refresh failed", app.message)
+        app.load = lambda name: loads.append(1) or snapshot()
+        app.next_refresh = 1.0
+        app.reload_if_due()
+        self.assertEqual((loads, app.message), ([1], ""))
 
     def test_d_deletes_only_after_y(self) -> None:
         deleted: list[str] = []
