@@ -47,7 +47,7 @@ DERIVED_UPTO = "derived_upto"
 # meta: when and why the last follow failed; "" once one succeeds.
 DERIVE_ERROR = "derive_error"
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 DEFAULT_HEADER = ["id", "parent", "item", "size", "status"]
 # Row columns the items table holds itself; any other goes to extra.
 COLUMN_FIELDS = {
@@ -305,6 +305,13 @@ MIGRATE_DERIVE = (
     "CREATE INDEX IF NOT EXISTS items_up ON items(up_item)",
     f"CREATE INDEX IF NOT EXISTS events_under ON events({PLACED_UNDER})"
     " WHERE kind = 'place'",
+)
+CLOSES = "json_extract(payload, '$.opened')"
+# Version 13: the close of a review_opened, which open_reviews asks of
+# every review ever opened; without it each one reads every event.
+MIGRATE_CLOSES = (
+    f"CREATE INDEX IF NOT EXISTS events_closes ON events({CLOSES})"
+    " WHERE kind = 'review_closed'",
 )
 # A remote payload as a look shows it: only what its rows draw.
 SHOWN_REMOTE = ("ref", "url", "project", "target", "pipeline", "approvals")
@@ -586,6 +593,7 @@ class SqliteStore:
                     self.db.execute("PRAGMA user_version=11")
             # Filled by the first write, which finds no config fingerprint.
         self.step(12, MIGRATE_DERIVE)
+        self.step(13, MIGRATE_CLOSES)
 
     def migrate_9(self) -> None:
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(links)")}
