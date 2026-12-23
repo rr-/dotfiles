@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Run pi on DeepSeek V4.1 Flash, only in DeepSeek's off-peak hours.
+
+Off-peak, DeepSeek bills half: $0.003 per 1M cached input tokens, $0.15
+uncached, $0.60 output (peak doubles them). Peak is 01:00-04:00 and
+06:00-10:00 UTC on weekdays; the rest, weekends included, is off-peak.
+Chinese public holidays are off-peak too, but not known here, so they
+are treated like other days.
+
+In peak hours it waits for the next off-peak start, then runs; --now
+runs at once. Everything else goes to pi as it is:
+
+    pi-worker -p "port the stage 2 enemies, see .claude/briefs/s2.md"
+    pi-worker --when
+
+A run is billed by when each request is made, so a long one that crosses
+into peak pays peak rates from then on; it says how long off-peak lasts.
+Needs DEEPSEEK_API_KEY.
+"""
+
+import argparse
+import datetime
+import os
+import sys
+import time
+
+PROVIDER = "deepseek"
+MODEL = "deepseek-flash"
+# (start hour, end hour) in UTC, Monday to Friday
+PEAK = [(1, 4), (6, 10)]
+UTC = datetime.UTC
+
+
+def peak_end(moment: datetime.datetime) -> datetime.datetime | None:
+    """When the peak window around a moment ends, or None off-peak."""
+    if moment.weekday() >= 5:
+        return None
+    for start, end in PEAK:
+        if start <= moment.hour < end:
+            return moment.replace(hour=end, minute=0, second=0, microsecond=0)
+    return None
+
+
+def next_peak(moment: datetime.datetime) -> datetime.datetime:
+    """When the next peak window starts after an off-peak moment."""
+    day = moment.replace(minute=0, second=0, microsecond=0)
+    for hours in range(24 * 8):
+        candidate = day + datetime.timedelta(hours=hours)
+        if candidate > moment and peak_end(candidate):
+            return candidate
+    raise AssertionError("no peak within a week")
+
+
+def local(moment: datetime.datetime) -> str:
+    return moment.astimezone().strftime("%a %H:%M")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], add_help=False
+    )
+    parser.add_argument("--now", action="store_true", help="run even in peak")
+    parser.add_argument(
+        "--when",
+        action="store_true",
+        help="say whether it is off-peak, and exit",
+    )
+    parser.add_argument("--worker-help", action="help", help="this help")
+    ours, rest = parser.parse_known_args()
+
+    now = datetime.datetime.now(UTC)
+    end = peak_end(now)
+    if ours.when:
+        if end:
+            print(f"peak until {local(end)}")
+        else:
+            print(f"off-peak until {local(next_peak(now))}")
+        return
+    if not os.environ.get("DEEPSEEK_API_KEY"):
+        sys.exit("pi-worker: set DEEPSEEK_API_KEY (platform.deepseek.com)")
+    if end and not ours.now:
+        print(
+            f"pi-worker: peak hours, waiting until {local(end)}",
+            file=sys.stderr,
+        )
+        while datetime.datetime.now(UTC) < end:
+            time.sleep(
+                min(60, (end - datetime.datetime.now(UTC)).total_seconds())
+            )
+        now = datetime.datetime.now(UTC)
+    if not peak_end(now):
+        print(
+            f"pi-worker: off-peak until {local(next_peak(now))}",
+            file=sys.stderr,
+        )
+    os.execvp("pi", ["pi", "--provider", PROVIDER, "--model", MODEL, *rest])
+
+
+if __name__ == "__main__":
+    main()
