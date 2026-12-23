@@ -1017,6 +1017,17 @@ after them. The agent then has to say whose move it is. With
 `stop_hook_active` set it lets go; anything unexpected lets the stop
 through. It is one forced tool call, and only when the agent forgot.
 
+It also guards against compaction. Claude Code compacts a session at
+about 180k tokens of context (`autoCompactWindow` 200k), and whatever
+lived only in the context is then gone. The hook reads the context of
+the session's requests from the transcript's usage; once it has grown
+past 150k (`CONTEXT_NOTE_AT`) and nothing was written to the item since
+(a status line, a note or a claim), it blocks the stop once and asks for
+the item's status and what a fresh session needs. A compaction brings
+the context back under the mark, so this happens at most once per fill.
+After the compaction, the SessionStart hook prints the item with its
+status again, and the work goes on from the board.
+
 ---
 
 ## 16. What stays out

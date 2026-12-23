@@ -7,6 +7,11 @@ commits on its branch or wrote a note, and no claim event (handoff,
 status, ask, answer) came after them. The agent then has to say whose move it is. With
 stop_hook_active set it already blocked this turn, so it lets go.
 
+It also blocks once when the session's context has grown past
+CONTEXT_NOTE_AT and no status, note or claim came since it did, so the
+item's status is current before auto-compaction drops the detail; the
+SessionStart hook prints it back after the compaction.
+
 It only reads; anything unexpected lets the stop through.
 """
 
@@ -15,6 +20,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -22,12 +28,15 @@ from typing import Any, TextIO
 
 from . import config, paths
 from .changes import CLAIM_EVENTS
-from .here import resolve
+from .here import Here, resolve
 from .model import Word
 from .store import Store
 
 TAIL = 4 << 20  # the transcript's last bytes, enough to find the turn's start
 FALLBACK = datetime.timedelta(hours=2)
+# Tokens of context; Claude Code compacts at about 180k with its
+# autoCompactWindow at 200k, so this leaves a few turns to write status.
+CONTEXT_NOTE_AT = 150_000
 
 
 def when(text: str) -> datetime.datetime:
@@ -48,24 +57,66 @@ def prompted(entry: dict[str, Any]) -> bool:
     )
 
 
-def turn_start(transcript: str | None) -> datetime.datetime | None:
-    """When the user last wrote to the session, from its transcript."""
+def tail(transcript: str | None) -> list[dict[str, Any]]:
+    """The entries in the transcript's last TAIL bytes, oldest first."""
     if not transcript:
-        return None
+        return []
     try:
         with open(transcript, "rb") as file:
             file.seek(max(0, os.path.getsize(transcript) - TAIL))
             lines = file.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return None
-    for line in reversed(lines):
+        return []
+    entries = []
+    for line in lines:
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and prompted(entry) and entry.get("timestamp"):
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def turn_start(entries: list[dict[str, Any]]) -> datetime.datetime | None:
+    """When the user last wrote to the session."""
+    for entry in reversed(entries):
+        if prompted(entry) and entry.get("timestamp"):
             return when(entry["timestamp"])
     return None
+
+
+def context(entry: dict[str, Any]) -> int | None:
+    """The tokens of context a model request read, from its usage."""
+    if entry.get("type") != "assistant":
+        return None
+    usage = (entry.get("message") or {}).get("usage")
+    if not isinstance(usage, dict):
+        return None
+    return sum(
+        usage.get(key) or 0
+        for key in (
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        )
+    )
+
+
+def filled(entries: list[dict[str, Any]]) -> tuple[int, datetime.datetime | None]:
+    """The context of the last request, and when it last rose past
+    CONTEXT_NOTE_AT (None when it is below it)."""
+    size, since = 0, None
+    for entry in entries:
+        tokens = context(entry)
+        if tokens is None or not entry.get("timestamp"):
+            continue
+        if tokens < CONTEXT_NOTE_AT:
+            since = None
+        elif since is None:
+            since = when(entry["timestamp"])
+        size = tokens
+    return size, since
 
 
 def commits_since(
@@ -111,8 +162,23 @@ def verdict(event: dict[str, Any], store: Store, cfg: config.Config) -> str | No
     item = store.item_id(here.project, here.ticket)
     events = store.events.of(item)
     moves = [when(e["at"]) for e in events if moved(e)]
+    entries = tail(event.get("transcript_path"))
+    return unclaimed(here, cwd, events, moves, entries) or crowded(
+        here.ticket, events, entries
+    )
+
+
+def unclaimed(
+    here: Here,
+    cwd: str,
+    events: list[sqlite3.Row],
+    moves: list[datetime.datetime],
+    entries: list[dict[str, Any]],
+) -> str | None:
+    """Why the turn needs a handoff: it worked on the item and did not say
+    whose move it is."""
     last_move = max(moves, default=None)
-    start = turn_start(event.get("transcript_path"))
+    start = turn_start(entries)
     if start is None:
         # No transcript: what came after the last claim, but not long ago.
         start = datetime.datetime.now().astimezone() - FALLBACK
@@ -139,6 +205,29 @@ def verdict(event: dict[str, Any], store: Store, cfg: config.Config) -> str | No
         "track_handoff with next=review (with the range or branch), continue, "
         "blocked (with the reason) or ask (with the question), so the board says "
         "whose move it is."
+    )
+
+
+def crowded(
+    ticket: str, events: list[sqlite3.Row], entries: list[dict[str, Any]]
+) -> str | None:
+    """Why the item's status needs writing before compaction: the context
+    grew past CONTEXT_NOTE_AT and nothing was written to the item since."""
+    size, since = filled(entries)
+    if since is None:
+        return None
+    written = [
+        when(e["at"])
+        for e in events
+        if e["kind"] in ("status_line", "note") or moved(e)
+    ]
+    if any(moment >= since for moment in written):
+        return None
+    return (
+        f"The context is at {size // 1000}k tokens and gets compacted soon, "
+        f"which drops what is only in it. Write {ticket}'s status with "
+        "track_note kind=status, and what a fresh session needs to go on "
+        "(branch, files, the next step, open questions) as notes, then carry on."
     )
 
 
