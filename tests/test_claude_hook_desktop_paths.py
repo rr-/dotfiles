@@ -18,7 +18,8 @@ desktop_paths = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(desktop_paths)
 
 
-def run(command: str, cwd: str = "/tmp") -> str:
+def decide(command: str, cwd: str = "/tmp") -> tuple[str, str]:
+    """(decision, reason), or ("", "") when the hook stays quiet."""
     payload = {
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -31,10 +32,16 @@ def run(command: str, cwd: str = "/tmp") -> str:
     ):
         desktop_paths.main()
     if not stdout.getvalue():
-        return ""
+        return ("", "")
     output = json.loads(stdout.getvalue())["hookSpecificOutput"]
-    assert output["permissionDecision"] == "deny"
-    return output["permissionDecisionReason"]
+    return (output["permissionDecision"], output["permissionDecisionReason"])
+
+
+def run(command: str, cwd: str = "/tmp") -> str:
+    """The deny reason; "" when the command passes (asks fail the test)."""
+    decision, reason = decide(command, cwd)
+    assert decision in ("", "deny"), (command, decision)
+    return reason
 
 
 DENIED = [
@@ -67,22 +74,17 @@ def test_denies_writes_outside():
 
 ALLOWED = [
     "ssh desktop 'echo hi > C:\\Users\\laura\\agents-temp\\job\\out.txt'",
-    "ssh desktop 'mkdir C:/Users/laura/agents-cold/imagegen'",
     "ssh desktop 'cd /d C:\\Users\\laura\\agents-temp\\job && echo x > out.log'",
     "scp run.ps1 desktop:C:/Users/laura/agents-temp/job/run.ps1",
     "scp run.ps1 desktop:agents-temp/job/",
     "scp desktop:C:/anything/out.png ./",
-    "rsync -a dir/ desktop:/C:/Users/laura/agents-cold/models/",
     "ssh desktop 'wsl --cd /home/dash/agents-temp/j -e sh -c \"touch a; git clone https://x/y.git\"'",
-    "ssh desktop 'wsl -e sh -c \"echo > ~/agents-cold/keep.txt\"'",
     "ssh desktop 'wsl -e sh -c \"echo > /mnt/c/Users/laura/agents-temp/x\"'",
     "ssh desktop 'type C:\\imagegen\\comfyui.log'",
     "ssh desktop 'dir C:\\Users\\laura & nvidia-smi > nul 2>&1'",
     "ssh desktop 'schtasks /query /fo csv' | grep foo > local.txt",
     "ssh desktop whoami > /tmp/who.txt",
-    "ssh desktop 'mkdir C:\\Users\\laura\\agents-cold\\sweep' 2>/dev/null; echo",
     "ssh desktop 'wsl -l' 2>&1 | grep x",
-    "scp -q a.ps1 b.ps1 desktop:C:/Users/laura/agents-cold/sweep/ 2>/dev/null",
     "ssh nebula 'echo > /etc/x'",
     "echo > C:/x",
     "ssh desktop 'wsl -l -v'",
@@ -91,6 +93,48 @@ ALLOWED = [
     "ssh desktop 'wsl --cd ~/agents-temp -e git clone --depth 1 https://x/y.git'",
     "ssh desktop 'schtasks /run /tn \"agents-temp sweep\"'",
 ]
+
+
+ASKED = [
+    "ssh desktop 'mkdir C:/Users/laura/agents-cold/imagegen'",
+    "rsync -a dir/ desktop:/C:/Users/laura/agents-cold/models/",
+    "ssh desktop 'wsl -e sh -c \"echo > ~/agents-cold/keep.txt\"'",
+    "ssh desktop 'mkdir C:\\Users\\laura\\agents-cold\\sweep' 2>/dev/null; echo",
+    "scp -q a.ps1 b.ps1 desktop:C:/Users/laura/agents-cold/sweep/ 2>/dev/null",
+    "ssh desktop 'echo > C:\\imagegen\\out.png'",
+]
+
+
+def test_asks_for_long_term_storage():
+    for command in ASKED:
+        decision, reason = decide(command)
+        assert decision == "ask", command
+        assert "approval" in reason, command
+
+
+def test_deny_wins_over_ask():
+    command = "ssh desktop 'mkdir C:/Users/laura/agents-cold/x C:/junk'"
+    decision, reason = decide(command)
+    assert decision == "deny"
+    assert "C:/junk" in reason
+
+
+def test_codex_denies_long_term_storage():
+    payload = {
+        "tool_name": "shell",
+        "tool_input": {
+            "command": ["ssh", "desktop", "mkdir C:/Users/laura/agents-cold/x"]
+        },
+    }
+    stdout = io.StringIO()
+    with (
+        mock.patch("sys.stdin", io.StringIO(json.dumps(payload))),
+        mock.patch("sys.stdout", stdout),
+    ):
+        desktop_paths.main()
+    output = json.loads(stdout.getvalue())["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert "Ask the user" in output["permissionDecisionReason"]
 
 
 def test_allows():

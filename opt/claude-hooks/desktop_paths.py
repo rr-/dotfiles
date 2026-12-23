@@ -3,12 +3,14 @@
 The desktop (ssh host `desktop`, 192.168.0.252, Windows with an Ubuntu WSL)
 runs heavy jobs for agents. Whatever they leave there goes in one of:
 
-    C:/Users/laura/agents-temp   /home/dash/agents-temp   swept after 7 days
+    C:/Users/laura/agents-temp   /home/dash/agents-temp   swept after 3 days
     C:/Users/laura/agents-cold   /home/dash/agents-cold   kept (imagegen, models)
 
 This PreToolUse hook reads Bash commands that reach the desktop -- ssh with a
 remote command or a script on stdin (a `<` file or a heredoc), scp and rsync
--- and denies the command when it writes anywhere else. Writes are what it can
+-- and denies the command when it writes anywhere else. A write to
+agents-cold (long-term storage) asks the user first; Codex, which has no
+ask, is denied and told to ask in chat. Writes are what it can
 see in the text: redirections, mkdir/New-Item, copy and move destinations,
 download outputs, git clone, archive extraction, Out-File and friends, and the
 same inside .ps1/.sh/.bat/.cmd scripts copied over. A relative target counts
@@ -34,27 +36,36 @@ HOSTS = {"desktop", "192.168.0.252"}
 
 WIN_HOME = "c:\\users\\laura"
 WSL_HOME = "/home/dash"
-WIN_ROOTS = [
-    WIN_HOME + "\\agents-temp",
+# scratch: written freely, swept after 3 days
+WIN_TEMP = [WIN_HOME + "\\agents-temp"]
+WSL_TEMP = [WSL_HOME + "/agents-temp"]
+# long-term storage: every write asks the user first
+WIN_COLD = [
     WIN_HOME + "\\agents-cold",
     # the imagegen install predates the rule; stays until it is moved
     "c:\\imagegen",
 ]
-WSL_ROOTS = [WSL_HOME + "/agents-temp", WSL_HOME + "/agents-cold"]
+WSL_COLD = [WSL_HOME + "/agents-cold"]
 SINKS = {"nul", "$null", "/dev/null", "/dev/stdout", "/dev/stderr", "con"}
 
 SCRIPT_SUFFIXES = {".ps1", ".sh", ".bat", ".cmd", ".bash"}
 
 REASON = (
     "This command writes to the desktop outside the agents folders: {targets}. "
-    "On the desktop, agents keep their files under "
+    "On the desktop, agents keep their scratch under "
     "C:/Users/laura/agents-temp/<job>/ (Windows) or /home/dash/agents-temp/<job>/ "
-    "(WSL); a daily sweep deletes anything there older than 7 days. Work that "
-    "must outlive the sweep (imagegen output, models, datasets) goes under "
-    "agents-cold/ instead of agents-temp/. Relative paths count from the "
-    "Windows home, so cd into your job folder first (cd /d C:\\Users\\laura\\"
-    "agents-temp\\<job>, or wsl --cd /home/dash/agents-temp/<job>)."
+    "(WSL); a sweep deletes anything there untouched for 3 days. Work that "
+    "must outlive the sweep goes under agents-cold/, and only with the user's "
+    "approval. Relative paths count from the Windows home, so cd into your job "
+    "folder first (cd /d C:\\Users\\laura\\agents-temp\\<job>, or wsl --cd "
+    "/home/dash/agents-temp/<job>)."
 )
+ASK_REASON = (
+    "This command writes to the desktop's long-term storage: {targets}. "
+    "agents-cold is kept forever, so each write there needs the user's "
+    "approval; scratch belongs in agents-temp/<job>/ instead."
+)
+CODEX_ASK = " Ask the user in chat first and run it only after a clear yes."
 
 # --- paths -----------------------------------------------------------------
 
@@ -128,15 +139,22 @@ def wsl_path(path: str) -> tuple[str, str]:
     return ("wsl", path)
 
 
-def allowed(resolved: tuple[str, str]) -> bool:
+def under(path: str, roots: list[str], sep: str) -> bool:
+    return any(path == r or path.startswith(r + sep) for r in roots)
+
+
+def verdict(resolved: tuple[str, str]) -> str:
+    """'ok', 'ask' (long-term storage) or 'deny' for one write target."""
     side, path = resolved
-    if side == "sink":
-        return True
+    if side == "sink" or path in SINKS:
+        return "ok"
     if side == "win":
-        return any(path == r or path.startswith(r + "\\") for r in WIN_ROOTS)
-    return path in SINKS or any(
-        path == r or path.startswith(r + "/") for r in WSL_ROOTS
-    )
+        temp, cold, sep = WIN_TEMP, WIN_COLD, "\\"
+    else:
+        temp, cold, sep = WSL_TEMP, WSL_COLD, "/"
+    if under(path, temp, sep):
+        return "ok"
+    return "ask" if under(path, cold, sep) else "deny"
 
 
 # --- remote command text ---------------------------------------------------
@@ -568,8 +586,9 @@ def read_script(path: Path) -> str | None:
         return None
 
 
-def check(command: str, cwd: str) -> list[str]:
-    """Desktop write targets of `command` that lie outside the agents folders."""
+def check(command: str, cwd: str) -> list[tuple[str, str]]:
+    """(target, 'ask' | 'deny') for desktop writes of `command` outside
+    agents-temp."""
     if not any(h in command.lower() for h in HOSTS):
         return []
     base = Path(cwd or os.getcwd())
@@ -589,7 +608,7 @@ def check(command: str, cwd: str) -> list[str]:
         # unbalanced quoting: read the whole thing as remote text
         return bad(remote_targets(command, Where()))
 
-    bad_words: list[str] = []
+    bad_words: list[tuple[str, str]] = []
     i = 0
     while i < len(tokens):
         head = name(tokens[i])
@@ -605,15 +624,23 @@ def check(command: str, cwd: str) -> list[str]:
     return bad_words
 
 
-def bad(found: list[tuple[str, tuple[str, str] | None]]) -> list[str]:
-    return [
-        word for word, res in found if res is not None and not allowed(res)
-    ]
+def bad(
+    found: list[tuple[str, tuple[str, str] | None]],
+) -> list[tuple[str, str]]:
+    """(word, 'ask' | 'deny') for each target outside agents-temp."""
+    out = []
+    for word, res in found:
+        if res is None:
+            continue
+        v = verdict(res)
+        if v != "ok":
+            out.append((word, v))
+    return out
 
 
 def _ssh(
     tokens: list[str], i: int, bodies: list[str], base: Path
-) -> tuple[int, list[str]]:
+) -> tuple[int, list[tuple[str, str]]]:
     host = None
     while i < len(tokens) and tokens[i] not in CONTROL:
         tok = tokens[i]
@@ -656,7 +683,9 @@ def _ssh(
     return i, bad(found)
 
 
-def _copy(tokens: list[str], i: int, base: Path) -> tuple[int, list[str]]:
+def _copy(
+    tokens: list[str], i: int, base: Path
+) -> tuple[int, list[tuple[str, str]]]:
     args = []
     while i < len(tokens) and tokens[i] not in CONTROL:
         tok = tokens[i]
@@ -701,11 +730,8 @@ def _copy(tokens: list[str], i: int, base: Path) -> tuple[int, list[str]]:
 
 def main() -> None:
     payload = json.load(sys.stdin)
-    if payload.get("tool_name", "Bash") not in (
-        "Bash",
-        "shell",
-        "exec_command",
-    ):
+    tool = payload.get("tool_name", "Bash")
+    if tool not in ("Bash", "shell", "exec_command"):
         return
     command = payload.get("tool_input", {}).get("command", "")
     if isinstance(command, list):
@@ -713,13 +739,24 @@ def main() -> None:
     targets = check(command, payload.get("cwd", ""))
     if not targets:
         return
-    shown = ", ".join(dict.fromkeys(targets))
+    denied = [w for w, v in targets if v == "deny"]
+    if denied:
+        decision = "deny"
+        reason = REASON.format(targets=", ".join(dict.fromkeys(denied)))
+    else:
+        cold = ", ".join(dict.fromkeys(w for w, _ in targets))
+        reason = ASK_REASON.format(targets=cold)
+        if tool == "Bash":
+            decision = "ask"
+        else:  # Codex has no ask
+            decision = "deny"
+            reason += CODEX_ASK
     json.dump(
         {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": REASON.format(targets=shown),
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
             }
         },
         sys.stdout,
