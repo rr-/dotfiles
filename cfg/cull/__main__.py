@@ -16,7 +16,8 @@ run(
     check=True,
 )
 
-create_symlink(
-    project_dir / "target" / "release" / "cull",
-    HOME_DIR / ".local" / "bin" / "cull",
-)
+for name in ["cull", "mpi"]:  # mpi: the mpv-based viewer cull replaced
+    create_symlink(
+        project_dir / "target" / "release" / "cull",
+        HOME_DIR / ".local" / "bin" / name,
+    )
