@@ -48,6 +48,10 @@ def tiled(g, t, scale):
 
 def run(inp, out, model, scale, pre):
     rgba = cv2.imread(inp, cv2.IMREAD_UNCHANGED)
+    if rgba.ndim == 2:
+        rgba = cv2.cvtColor(rgba, cv2.COLOR_GRAY2BGRA)
+    elif rgba.shape[2] == 3:
+        rgba = cv2.cvtColor(rgba, cv2.COLOR_BGR2BGRA)
     a = rgba[:, :, 3:4].astype(np.float32) / 255
     bgr = (
         (rgba[:, :, :3] * a + np.array(BG, np.float32) * (1 - a))
