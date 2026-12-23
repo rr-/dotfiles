@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Run pi on the uncensored model on the desktop's GPU.
+
+Starts llama-server on the desktop over ssh (Qwen4 35B A3B abliterated,
+64k context, about 55 tokens/s on the 4070), with its port tunnelled here,
+runs pi on it and stops the server when pi exits, so the GPU is free for
+ComfyUI the rest of the time. The server outlives its ssh session, so it
+is stopped by name (only llama-servers run from agents-cold\\llm), before
+a start too, in case an earlier run left one. If a server already answers
+on the port, pi just uses it and leaves it running. Everything goes to pi
+as it is:
+
+    pi-local
+    pi-local -p "write the scene without the fade to black"
+
+The model lives in agents-cold\\llm on the desktop; pi knows it as the
+desktop provider in ~/.pi/agent/models.json.
+"""
+
+import base64
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HOST = "desktop"
+PORT = 8081
+PROVIDER = "desktop"
+MODEL = "qwen4-35b-abliterated"
+ROOT = r"C:\Users\laura\agents-cold\llm"
+SERVER = [
+    rf"{ROOT}\llama.cpp\llama-server.exe",
+    "-m",
+    rf"{ROOT}\models\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+    "--alias",
+    MODEL,
+    "--jinja",
+    "-c",
+    "65536",
+    "--fit",
+    "on",
+    "-fa",
+    "on",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    str(PORT),
+]
+LOAD_TIMEOUT = 180  # seconds; loading takes about 15
+STOP = rf"""
+Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" |
+    Where-Object {{ $_.CommandLine -like '*{ROOT}\*' }} |
+    ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
+"""
+
+
+def healthy() -> bool:
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{PORT}/health", timeout=2
+        ):
+            return True
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def stop_server() -> None:
+    # cmd mangles quotes on the way to PowerShell; an encoded command does not
+    script = base64.b64encode(STOP.encode("utf-16-le")).decode()
+    subprocess.run(
+        ["ssh", HOST, f"powershell -NoProfile -EncodedCommand {script}"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def start_server() -> subprocess.Popen[bytes]:
+    """The ssh session that runs the server and tunnels its port."""
+    stop_server()
+    tunnel = subprocess.Popen(
+        [
+            "ssh",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-L",
+            f"{PORT}:127.0.0.1:{PORT}",
+            HOST,
+            subprocess.list2cmdline(SERVER),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + LOAD_TIMEOUT
+    while not healthy():
+        if tunnel.poll() is not None:
+            sys.exit(
+                f"pi-local: ssh to {HOST} ended (code {tunnel.returncode})"
+            )
+        if time.monotonic() > deadline:
+            tunnel.terminate()
+            stop_server()
+            sys.exit(f"pi-local: the model did not load in {LOAD_TIMEOUT} s")
+        time.sleep(1)
+    return tunnel
+
+
+def main() -> None:
+    pi = ["pi", "--provider", PROVIDER, "--model", MODEL, *sys.argv[1:]]
+    if healthy():
+        sys.exit(subprocess.run(pi).returncode)
+    print("pi-local: loading the model on the desktop...", file=sys.stderr)
+    tunnel = start_server()
+    try:
+        code = subprocess.run(pi).returncode
+    finally:
+        stop_server()
+        tunnel.terminate()
+        tunnel.wait()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
