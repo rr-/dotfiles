@@ -3,12 +3,12 @@
 
 Starts llama-server on the desktop over ssh (Qwen4 35B A3B abliterated,
 64k context, about 55 tokens/s on the 4070), with its port tunnelled here,
-runs pi on it and stops the server when pi exits, so the GPU is free for
-ComfyUI the rest of the time. The server outlives its ssh session, so it
-is stopped by name (only llama-servers run from agents-cold\\llm), before
-a start too, in case an earlier run left one. If a server already answers
-on the port, pi just uses it and leaves it running. Everything goes to pi
-as it is:
+runs pi on it and stops the server when the last pi using it exits, so
+the GPU is free for ComfyUI the rest of the time. Several chats can run at
+once: a second pi-local uses the running server, and whichever exits last
+stops it. The server outlives its ssh session, so it is stopped by name
+(only llama-servers run from agents-cold\\llm), before a start too, in case
+an earlier run left one. Everything goes to pi as it is:
 
     pi-local
     pi-local -p "write the scene without the fade to black"
@@ -18,11 +18,17 @@ desktop provider in ~/.pi/agent/models.json.
 """
 
 import base64
+import contextlib
+import fcntl
+import os
+import signal
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
 
 HOST = "desktop"
 PORT = 8081
@@ -48,6 +54,8 @@ SERVER = [
     str(PORT),
 ]
 LOAD_TIMEOUT = 180  # seconds; loading takes about 15
+# one file per running pi-local, the tunnel's pid, and a lock around both
+STATE = Path.home() / ".cache" / "pi-local"
 STOP = rf"""
 Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" |
     Where-Object {{ $_.CommandLine -like '*{ROOT}\*' }} |
@@ -78,7 +86,8 @@ def stop_server() -> None:
 
 
 def start_server() -> subprocess.Popen[bytes]:
-    """The ssh session that runs the server and tunnels its port."""
+    """The ssh session that runs the server and tunnels its port, in its
+    own session so a Ctrl+C in one chat does not end it for the others."""
     stop_server()
     tunnel = subprocess.Popen(
         [
@@ -95,6 +104,7 @@ def start_server() -> subprocess.Popen[bytes]:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     deadline = time.monotonic() + LOAD_TIMEOUT
     while not healthy():
@@ -110,18 +120,66 @@ def start_server() -> subprocess.Popen[bytes]:
     return tunnel
 
 
+@contextlib.contextmanager
+def locked() -> Iterator[None]:
+    with open(STATE / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def others() -> list[Path]:
+    """The other pi-locals still running; files of dead ones go."""
+    found = []
+    for path in (STATE / "clients").iterdir():
+        if int(path.name) == os.getpid():
+            continue
+        if running(int(path.name)):
+            found.append(path)
+        else:
+            path.unlink(missing_ok=True)
+    return found
+
+
+def stop_tunnel() -> None:
+    pid_file = STATE / "tunnel"
+    with contextlib.suppress(
+        FileNotFoundError, ValueError, ProcessLookupError
+    ):
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+    pid_file.unlink(missing_ok=True)
+
+
 def main() -> None:
     pi = ["pi", "--provider", PROVIDER, "--model", MODEL, *sys.argv[1:]]
-    if healthy():
-        sys.exit(subprocess.run(pi).returncode)
-    print("pi-local: loading the model on the desktop...", file=sys.stderr)
-    tunnel = start_server()
+    (STATE / "clients").mkdir(parents=True, exist_ok=True)
+    me = STATE / "clients" / str(os.getpid())
+    me.touch()
     try:
+        with locked():
+            if not healthy():
+                print(
+                    "pi-local: loading the model on the desktop...",
+                    file=sys.stderr,
+                )
+                tunnel = start_server()
+                (STATE / "tunnel").write_text(str(tunnel.pid))
         code = subprocess.run(pi).returncode
     finally:
-        stop_server()
-        tunnel.terminate()
-        tunnel.wait()
+        me.unlink(missing_ok=True)
+        with locked():
+            if not others():
+                stop_server()
+                stop_tunnel()
     sys.exit(code)
 
 
