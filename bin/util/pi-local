@@ -3,11 +3,11 @@
 
 Two models, both abliterated, in agents-cold\\llm on the desktop:
 
-- the big one (default): Qwen4 35B A3B, 64k context, about 30-55 tokens/s;
-  it takes 10 of the 4070's 12 GB, so ComfyUI crawls while it runs.
-- --small: Qwen3-VL 8B, 16k context, about 85 tokens/s, and it sees images;
-  it fits next to ComfyUI (an Anima image takes 12-29 s instead of 4 s),
-  so it can steer image generation.
+- the big one (default): Qwen4 35B A3B, 64k context, about 50 tokens/s.
+  Its experts stay in the desktop's RAM (only 3B of them work per token),
+  so it fits next to ComfyUI: an Anima image takes 4-10 s with it loaded.
+- --small: Qwen3-VL 8B, 16k context, about 85 tokens/s, and it sees images,
+  but it is too weak for pi's tools and wanders off; for quick looks only.
 
 Starts the model's llama-server on the desktop over ssh, with its port
 tunnelled here, runs pi on it and stops the server when the last pi using
@@ -79,7 +79,8 @@ BIG = Model(
     "qwen4-35b-abliterated",
     8081,
     "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
-    ("-c", "65536", "--fit", "on"),
+    # experts in RAM, the rest and a q8 cache on the GPU: about 4.5 GB
+    ("-c", "65536", "-ngl", "99", "--cpu-moe", "-ctk", "q8_0", "-ctv", "q8_0"),
 )
 SMALL = Model(
     "qwen3-vl-8b-abliterated",
