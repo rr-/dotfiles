@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Run pi on the uncensored model on the desktop's GPU.
+"""Run pi on an uncensored model on the desktop's GPU.
 
-Starts llama-server on the desktop over ssh (Qwen4 35B A3B abliterated,
-64k context, about 55 tokens/s on the 4070), with its port tunnelled here,
-runs pi on it and stops the server when the last pi using it exits, so
-the GPU is free for ComfyUI the rest of the time. Several chats can run at
-once: a second pi-local uses the running server, and whichever exits last
-stops it. The server outlives its ssh session, so it is stopped by name
-(only llama-servers run from agents-cold\\llm), before a start too, in case
-an earlier run left one. Everything goes to pi as it is:
+Two models, both abliterated, in agents-cold\\llm on the desktop:
+
+- the big one (default): Qwen4 35B A3B, 64k context, about 30-55 tokens/s;
+  it takes 10 of the 4070's 12 GB, so ComfyUI crawls while it runs.
+- --small: Qwen3-VL 8B, 16k context, about 85 tokens/s, and it sees images;
+  it fits next to ComfyUI (an Anima image takes 12-29 s instead of 4 s),
+  so it can steer image generation.
+
+Starts the model's llama-server on the desktop over ssh, with its port
+tunnelled here, runs pi on it and stops the server when the last pi using
+it exits, so the GPU is free the rest of the time. Several chats can run
+at once: a second pi-local of the same model uses the running server, and
+whichever exits last stops it. The server outlives its ssh session, so it
+is stopped by name (only llama-servers of that model's file), before a
+start too, in case an earlier run left one. Everything else goes to pi as
+it is:
 
     pi-local
-    pi-local -p "write the scene without the fade to black"
+    pi-local --small -p "write a tag prompt for the next image"
 
-The model lives in agents-cold\\llm on the desktop; pi knows it as the
-desktop provider in ~/.pi/agent/models.json.
+pi knows the models as the desktop provider in ~/.pi/agent/models.json.
 """
 
 import base64
@@ -28,56 +35,91 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 HOST = "desktop"
-PORT = 8081
 PROVIDER = "desktop"
-MODEL = "qwen4-35b-abliterated"
 ROOT = r"C:\Users\laura\agents-cold\llm"
-SERVER = [
-    rf"{ROOT}\llama.cpp\llama-server.exe",
-    "-m",
-    rf"{ROOT}\models\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
-    "--alias",
-    MODEL,
-    "--jinja",
-    "-c",
-    "65536",
-    "--fit",
-    "on",
-    "-fa",
-    "on",
-    "--host",
-    "127.0.0.1",
-    "--port",
-    str(PORT),
-]
 LOAD_TIMEOUT = 180  # seconds; loading takes about 15
-# one file per running pi-local, the tunnel's pid, and a lock around both
-STATE = Path.home() / ".cache" / "pi-local"
-STOP = rf"""
-Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" |
-    Where-Object {{ $_.CommandLine -like '*{ROOT}\*' }} |
-    ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
-"""
 
 
-def healthy() -> bool:
+@dataclass(frozen=True)
+class Model:
+    name: str  # the server's alias and pi's model id
+    port: int
+    file: str  # the .gguf in ROOT\models, also how its server is found
+    args: tuple[str, ...]
+
+    @property
+    def state(self) -> Path:
+        """One file per running pi-local, the tunnel's pid, and a lock."""
+        return Path.home() / ".cache" / "pi-local" / self.name
+
+    @property
+    def server(self) -> list[str]:
+        return [
+            rf"{ROOT}\llama.cpp\llama-server.exe",
+            "-m",
+            rf"{ROOT}\models\{self.file}",
+            "--alias",
+            self.name,
+            "--jinja",
+            "-fa",
+            "on",
+            *self.args,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.port),
+        ]
+
+
+BIG = Model(
+    "qwen4-35b-abliterated",
+    8081,
+    "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+    ("-c", "65536", "--fit", "on"),
+)
+SMALL = Model(
+    "qwen3-vl-8b-abliterated",
+    8082,
+    "Qwen3-VL-8B-Instruct-abliterated.Q4_K_M.gguf",
+    (
+        "--mmproj",
+        rf"{ROOT}\models\Qwen3-VL-8B-Instruct-abliterated.mmproj-Q8_0.gguf",
+        "-c",
+        "16384",
+        "-ngl",
+        "99",
+        "-ctk",
+        "q8_0",
+        "-ctv",
+        "q8_0",
+    ),
+)
+
+
+def healthy(model: Model) -> bool:
     try:
         with urllib.request.urlopen(
-            f"http://127.0.0.1:{PORT}/health", timeout=2
+            f"http://127.0.0.1:{model.port}/health", timeout=2
         ):
             return True
     except (urllib.error.URLError, OSError):
         return False
 
 
-def stop_server() -> None:
+def stop_server(model: Model) -> None:
+    script = rf"""
+Get-CimInstance Win32_Process -Filter "Name='llama-server.exe'" |
+    Where-Object {{ $_.CommandLine -like '*{model.file}*' }} |
+    ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
+"""
     # cmd mangles quotes on the way to PowerShell; an encoded command does not
-    script = base64.b64encode(STOP.encode("utf-16-le")).decode()
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     subprocess.run(
-        ["ssh", HOST, f"powershell -NoProfile -EncodedCommand {script}"],
+        ["ssh", HOST, f"powershell -NoProfile -EncodedCommand {encoded}"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -85,10 +127,10 @@ def stop_server() -> None:
     )
 
 
-def start_server() -> subprocess.Popen[bytes]:
+def start_server(model: Model) -> subprocess.Popen[bytes]:
     """The ssh session that runs the server and tunnels its port, in its
     own session so a Ctrl+C in one chat does not end it for the others."""
-    stop_server()
+    stop_server(model)
     tunnel = subprocess.Popen(
         [
             "ssh",
@@ -97,9 +139,9 @@ def start_server() -> subprocess.Popen[bytes]:
             "-o",
             "ServerAliveInterval=30",
             "-L",
-            f"{PORT}:127.0.0.1:{PORT}",
+            f"{model.port}:127.0.0.1:{model.port}",
             HOST,
-            subprocess.list2cmdline(SERVER),
+            subprocess.list2cmdline(model.server),
         ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -107,22 +149,22 @@ def start_server() -> subprocess.Popen[bytes]:
         start_new_session=True,
     )
     deadline = time.monotonic() + LOAD_TIMEOUT
-    while not healthy():
+    while not healthy(model):
         if tunnel.poll() is not None:
             sys.exit(
                 f"pi-local: ssh to {HOST} ended (code {tunnel.returncode})"
             )
         if time.monotonic() > deadline:
             tunnel.terminate()
-            stop_server()
+            stop_server(model)
             sys.exit(f"pi-local: the model did not load in {LOAD_TIMEOUT} s")
         time.sleep(1)
     return tunnel
 
 
 @contextlib.contextmanager
-def locked() -> Iterator[None]:
-    with open(STATE / "lock", "w") as lock:
+def locked(model: Model) -> Iterator[None]:
+    with open(model.state / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -137,10 +179,10 @@ def running(pid: int) -> bool:
     return True
 
 
-def others() -> list[Path]:
-    """The other pi-locals still running; files of dead ones go."""
+def others(model: Model) -> list[Path]:
+    """The other pi-locals of a model still running; files of dead ones go."""
     found = []
-    for path in (STATE / "clients").iterdir():
+    for path in (model.state / "clients").iterdir():
         if int(path.name) == os.getpid():
             continue
         if running(int(path.name)):
@@ -150,8 +192,8 @@ def others() -> list[Path]:
     return found
 
 
-def stop_tunnel() -> None:
-    pid_file = STATE / "tunnel"
+def stop_tunnel(model: Model) -> None:
+    pid_file = model.state / "tunnel"
     with contextlib.suppress(
         FileNotFoundError, ValueError, ProcessLookupError
     ):
@@ -160,26 +202,30 @@ def stop_tunnel() -> None:
 
 
 def main() -> None:
-    pi = ["pi", "--provider", PROVIDER, "--model", MODEL, *sys.argv[1:]]
-    (STATE / "clients").mkdir(parents=True, exist_ok=True)
-    me = STATE / "clients" / str(os.getpid())
+    args = sys.argv[1:]
+    model = BIG
+    if args[:1] == ["--small"]:
+        model, args = SMALL, args[1:]
+    pi = ["pi", "--provider", PROVIDER, "--model", model.name, *args]
+    (model.state / "clients").mkdir(parents=True, exist_ok=True)
+    me = model.state / "clients" / str(os.getpid())
     me.touch()
     try:
-        with locked():
-            if not healthy():
+        with locked(model):
+            if not healthy(model):
                 print(
-                    "pi-local: loading the model on the desktop...",
+                    f"pi-local: loading {model.name} on the desktop...",
                     file=sys.stderr,
                 )
-                tunnel = start_server()
-                (STATE / "tunnel").write_text(str(tunnel.pid))
+                tunnel = start_server(model)
+                (model.state / "tunnel").write_text(str(tunnel.pid))
         code = subprocess.run(pi).returncode
     finally:
         me.unlink(missing_ok=True)
-        with locked():
-            if not others():
-                stop_server()
-                stop_tunnel()
+        with locked(model):
+            if not others(model):
+                stop_server(model)
+                stop_tunnel(model)
     sys.exit(code)
 
 
