@@ -47,7 +47,7 @@ DERIVED_UPTO = "derived_upto"
 # meta: when and why the last follow failed; "" once one succeeds.
 DERIVE_ERROR = "derive_error"
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 DEFAULT_HEADER = ["id", "parent", "item", "size", "status"]
 # Row columns the items table holds itself; any other goes to extra.
 COLUMN_FIELDS = {
@@ -312,6 +312,18 @@ CLOSES = "json_extract(payload, '$.opened')"
 MIGRATE_CLOSES = (
     f"CREATE INDEX IF NOT EXISTS events_closes ON events({CLOSES})"
     " WHERE kind = 'review_closed'",
+)
+# Version 14: the remote items a purge deleted for good (remote.purge),
+# each with what it looked like when buried, so that a sync seeing it
+# unchanged does not bring it back; one that has changed comes back new.
+MIGRATE_FORGOTTEN = (
+    """CREATE TABLE IF NOT EXISTS forgotten (
+    source      TEXT NOT NULL,
+    ext_key     TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,              -- JSON, as its bury recorded it
+    at          TEXT NOT NULL,
+    PRIMARY KEY (source, ext_key)
+)""",
 )
 # A remote payload as a look shows it: only what its rows draw.
 SHOWN_REMOTE = ("ref", "url", "project", "target", "pipeline", "approvals")
@@ -594,6 +606,7 @@ class SqliteStore:
             # Filled by the first write, which finds no config fingerprint.
         self.step(12, MIGRATE_DERIVE)
         self.step(13, MIGRATE_CLOSES)
+        self.step(14, MIGRATE_FORGOTTEN)
 
     def migrate_9(self) -> None:
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(links)")}
@@ -1563,12 +1576,31 @@ def retired_among(rows: list[sqlite3.Row]) -> set[str]:
     return found
 
 
-# The newest bury, unbury or resurface of the item a row names is a bury.
-BURIED = (
-    "coalesce((SELECT kind FROM events WHERE item = items.id"
-    " AND kind IN ('bury', 'unbury', 'resurface') ORDER BY id DESC LIMIT 1)"
-    " = 'bury', 0)"
-)
+# A bury this many days old sinks: no view shows the item, buried items
+# shown or not, until it is dug up (unburied) or changes remotely; one
+# this old is deleted for good (purge).
+DEEP_DAYS = 7
+PURGE_DAYS = 45
+
+
+def days_ago(days: int, at: datetime.datetime | None = None) -> str:
+    """The event time `days` before `at` (now), as events store it."""
+    then = (at or datetime.datetime.now()) - datetime.timedelta(days=days)
+    return then.isoformat(timespec="microseconds")
+
+
+def buried_sql(deep_before: str) -> str:
+    """Whether a bury hides the item a row names: 0 when its newest bury,
+    unbury or resurface is not a bury, 2 when that bury is older than
+    deep_before (sunk), else 1."""
+    datetime.datetime.fromisoformat(deep_before)  # it goes into SQL as is
+    return (
+        "coalesce((SELECT CASE WHEN kind != 'bury' THEN 0"
+        f" WHEN at < '{deep_before}' THEN 2 ELSE 1 END FROM events"
+        " WHERE item = items.id AND kind IN ('bury', 'unbury', 'resurface')"
+        " ORDER BY id DESC LIMIT 1), 0)"
+    )
+
 
 # What a look reads of an item: no bodies, the payload cut to SHOWN_REMOTE.
 SHOWN = (
@@ -1580,6 +1612,7 @@ SHOWN = (
 )
 SHOWN_REMOTE_ITEMS = (
     "kind IN ('ticket', 'mr') AND source != 'local' AND deleted IS NULL"
+    " AND buried IS NOT 2"
 )
 # Hidden from NOW: buried, or approved by the user as a reviewer.
 HIDDEN = "(buried OR (st_own AND st_word = 'other' AND st_reason = 'reviewed'))"
@@ -1665,8 +1698,8 @@ class ItemStore(Table):
 
     def set_buried(self, ids: set[int] | None = None) -> None:
         """Stores whether a bury hides each of those items, every item when
-        None."""
-        query = f"SELECT id, buried, {BURIED} FROM items"
+        None: 1, or 2 for a bury that has sunk (DEEP_DAYS)."""
+        query = f"SELECT id, buried, {buried_sql(days_ago(DEEP_DAYS))} FROM items"
         if ids is None:
             rows = self.db.execute(query).fetchall()
         else:
@@ -1685,6 +1718,94 @@ class ItemStore(Table):
                 return None
             found.add(id)
         return found
+
+    def sunk(self) -> set[int]:
+        """The items whose bury has sunk, as stored."""
+        return {r[0] for r in self.db.execute("SELECT id FROM items WHERE buried = 2")}
+
+    def sinking(self) -> set[int]:
+        """The items stored as buried whose bury has since grown old enough
+        to sink: what a sink() pass stores again."""
+        return {
+            r[0]
+            for r in self.db.execute(
+                "SELECT i.id FROM items i JOIN events e ON e.id = (SELECT max(id)"
+                " FROM events WHERE item = i.id"
+                " AND kind IN ('bury', 'unbury', 'resurface'))"
+                " WHERE i.buried = 1 AND e.kind = 'bury' AND e.at < ?",
+                (days_ago(DEEP_DAYS),),
+            )
+        }
+
+    def overdue(self, before: str) -> list[sqlite3.Row]:
+        """The live items whose newest bury, unbury or resurface is a bury
+        from before `before`, each with that bury's payload and time."""
+        return self.db.execute(
+            "SELECT i.id, i.kind, i.source, i.ext_key, i.project, i.slug,"
+            " i.title, e.payload, e.at AS buried_at FROM items i JOIN events e ON e.id = (SELECT max(id)"
+            " FROM events WHERE item = i.id"
+            " AND kind IN ('bury', 'unbury', 'resurface'))"
+            " WHERE i.deleted IS NULL AND e.kind = 'bury' AND e.at < ?"
+            " ORDER BY i.id",
+            (before,),
+        ).fetchall()
+
+    def erase(self, ids: list[int]) -> None:
+        """Deletes items for good, with their events, links, threads and
+        messages; what pointed at them (a session's branch, a child) lets
+        go."""
+        if not ids:
+            return
+        marks = ",".join("?" * len(ids))
+        names = [str(i) for i in ids]
+        with self.store.atomic():
+            self.db.execute(
+                "DELETE FROM messages WHERE thread IN"
+                f" (SELECT id FROM threads WHERE item IN ({marks}))",
+                ids,
+            )
+            self.db.execute(f"DELETE FROM threads WHERE item IN ({marks})", ids)
+            self.db.execute(
+                f"DELETE FROM links WHERE item IN ({marks}) OR other IN ({marks})",
+                ids + names,
+            )
+            self.db.execute(
+                f"UPDATE sessions SET item = NULL WHERE item IN ({marks})", ids
+            )
+            self.db.execute(
+                f"UPDATE items SET parent = NULL WHERE parent IN ({marks})"
+                f" AND id NOT IN ({marks})",
+                ids + ids,
+            )
+            self.db.execute(
+                "DELETE FROM claims WHERE (project, slug) IN (SELECT project, slug"
+                f" FROM items WHERE kind = 'ticket' AND id IN ({marks}))",
+                ids,
+            )
+            self.db.execute(f"DELETE FROM events WHERE item IN ({marks})", ids)
+            self.db.execute(f"DELETE FROM items WHERE id IN ({marks})", ids)
+
+    def forget(self, source: str, key: str, fingerprint: str, at: str) -> None:
+        """Remembers a remote item a purge deleted, as it looked when buried."""
+        with self.store.atomic():
+            self.db.execute(
+                "INSERT OR REPLACE INTO forgotten VALUES (?, ?, ?, ?)",
+                (source, key, fingerprint, at),
+            )
+
+    def forgotten(self, source: str, key: str) -> str | None:
+        """The fingerprint a purged remote item was deleted with, if it was."""
+        found = self.db.execute(
+            "SELECT fingerprint FROM forgotten WHERE source = ? AND ext_key = ?",
+            (source, key),
+        ).fetchone()
+        return None if found is None else found[0]
+
+    def unforget(self, source: str, key: str) -> None:
+        with self.store.atomic():
+            self.db.execute(
+                "DELETE FROM forgotten WHERE source = ? AND ext_key = ?", (source, key)
+            )
 
     def linked(self, item: int) -> list[int] | None:
         """The items linked to one, as stored; None when not."""
@@ -2282,7 +2403,7 @@ class EventStore(Table):
     def last_burials(self) -> list[sqlite3.Row]:
         """Each buried-or-not item's newest bury, unbury or resurface."""
         return self.db.execute(
-            "SELECT e.item, e.kind FROM events e JOIN (SELECT item, max(id) AS id"
+            "SELECT e.item, e.kind, e.at FROM events e JOIN (SELECT item, max(id) AS id"
             " FROM events WHERE kind IN ('bury', 'unbury', 'resurface')"
             " GROUP BY item) last ON e.id = last.id"
         ).fetchall()

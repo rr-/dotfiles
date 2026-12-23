@@ -93,6 +93,7 @@ class NowLine:
     replied: bool = False  # an agent's review reply to read (↩)
     merging: bool = False  # merging (🔀)
     own: bool = True  # False: a roll-up of what is under it, drawn dim
+    finished: bool = False  # done or none: what B buries
     more: int = 0  # siblings folded into this line
     run: str = ""  # the folded run it belongs to, while unfolded
     settled: bool = False  # nothing live in its ticket: folds with its group's
@@ -477,14 +478,17 @@ def snapshot(
     identity: str = "",
     resolved: dict[str, State] | None = None,
     who: Identity | None = None,
+    buried: frozenset[str] = frozenset(),
 ) -> Snapshot:
     """What the view shows of a plan; noted are the tickets with notes,
     statuses their status lines, decisions the questions asked about it,
-    resolved each ticket's state (state.project_states), who its identity."""
+    resolved each ticket's state (state.project_states), who its identity,
+    buried the tickets a bury hides, which progress leaves out."""
     statuses = statuses or {}
     decisions = decisions or []
     asked = {d.ticket for d in decisions if d.active}
-    children, states, measures = plan.children(), plan.states(), plan.measures()
+    children, states = plan.children(), plan.states()
+    measures = plan.measures(buried)
     tickets = []
     for row, depth in plan.tree():
         done, total = measures[row["id"]]

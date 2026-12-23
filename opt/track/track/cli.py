@@ -197,6 +197,19 @@ def unbury_command(argv: list[str]) -> None:
     print(rem.unbury(Store(), keyed("unbury", argv).key))
 
 
+@command("dig")
+def dig_command(argv: list[str]) -> None:
+    """track dig lists the items whose bury has sunk (a week buried: no view
+    shows them); track dig KEY digs one up, unburying it."""
+    from . import graves
+    from . import remote as rem
+
+    if not argv:
+        print(graves.dig_list(Store()))
+        return
+    print(rem.unbury(Store(), keyed("dig", argv).key))
+
+
 @command("link")
 def link_command(argv: list[str]) -> None:
     from . import remote as rem

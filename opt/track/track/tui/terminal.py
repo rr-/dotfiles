@@ -106,5 +106,6 @@ class Keys:
             b"\n": "C-j",
             b"\x0b": "C-k",
             b"\t": "tab",
+            b"\x02": "C-b",
             b"\x03": "ctrl-c",
         }.get(raw, raw.decode("utf-8", errors="replace"))

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from . import remote as rem
 from .decisions import STATUSES as DECISION_STATUSES
 from .decisions import ordered
 from .markdown import pad, width
@@ -35,6 +36,16 @@ def why(state: State, words: bool) -> str:
     return f" (needs the user: {state.why})" if words else f" — {state.why}"
 
 
+def buried_of(store: Store | None, plan: Plan) -> frozenset[str]:
+    """The plan's tickets a bury hides, which its progress leaves out."""
+    if store is None or plan.source is None:
+        return frozenset()
+    graves = rem.buried(store)
+    return frozenset(
+        t.slug for t in project_states(store, plan.name)[1] if t.item in graves
+    )
+
+
 def states_of(store: Store | None, plan: Plan) -> dict[str, State]:
     """Each ticket's state: resolved as NOW resolves it, given the store;
     from the claims alone without."""
@@ -56,7 +67,7 @@ def bar(done: float, total: float) -> str:
 
 
 def summary(plan: Plan, words: bool = False, store: Store | None = None) -> str:
-    done, total = plan.points()
+    done, total = plan.points(buried=buried_of(store, plan))
     children = plan.children()
     found = states_of(store, plan)
     leaves = [found[row["id"]] for row in plan.rows if not children[row["id"]]]
@@ -73,7 +84,7 @@ def summary(plan: Plan, words: bool = False, store: Store | None = None) -> str:
 
 def detail(store: Store, plan: Plan, words: bool = False) -> str:
     """One line per ticket; a group shows its share done where a leaf shows its size."""
-    children, measures = plan.children(), plan.measures()
+    children, measures = plan.children(), plan.measures(buried_of(store, plan))
     states = states_of(store, plan)
     noted = store.noted(plan.name)
     tree = plan.tree()
@@ -156,8 +167,10 @@ def as_json(store: Store, names: list[str]) -> str:
     out = []
     for name in names:
         plan = store.load(name)
-        done, total = plan.points()
-        states, children, measures = plan.states(), plan.children(), plan.measures()
+        buried = buried_of(store, plan)
+        done, total = plan.points(buried=buried)
+        states, children = plan.states(), plan.children()
+        measures = plan.measures(buried)
         noted = store.noted(name)
         resolved = states_of(store, plan)
         tickets = []

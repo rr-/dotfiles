@@ -471,7 +471,12 @@ def work_out_scope(store: Store, cfg: Config, identity: str | None) -> Scope:
     links = rem.graph(store)
     parents = parents_of(store, cfg, links)
     waits = messages.waiting(store)
-    balls = states.remote_states(store, cfg, identity, links)
+    sunk = rem.sunk(store)  # gone from every view, as stored rows leave them
+    balls = [
+        b
+        for b in states.remote_states(store, cfg, identity, links)
+        if b[0]["id"] not in sunk
+    ]
     grave = rem.buried(store)
     hidden = {
         row["id"] for row, found, _, _ in balls if found.reviewed or row["id"] in grave

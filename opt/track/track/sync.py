@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as configuration
-from . import connectors, paths
+from . import connectors, graves, paths
 from . import remote as rem
 from .config import Config, Connector
 from .model import TrackError
@@ -234,6 +234,12 @@ def run(
                 results["landed"] = ", ".join(moved)
         except Exception as error:
             results["landed"] = f"error: {describe(error)}"
+        try:
+            sank, gone = graves.tidy(store)
+            if sank or gone:
+                results["graves"] = f"{sank} sank, {len(gone)} purged"
+        except Exception as error:
+            results["graves"] = f"error: {describe(error)}"
         with store.atomic():
             store.sync.set_meta("sync_finished", now())
         touch(store)
@@ -398,7 +404,7 @@ def refresh(
     found = result.get("found")
     if found is None:
         raise TrackError(f"{connector.name} has no {key}")
-    item, what = rem.write(store, cfg, connector, found)
+    item, what = rem.write(store, cfg, connector, found, revive=True)
     done: dict[str, Any] = {"key": found.ext_key, "item": item, "what": what}
     # A refresh right after a merge (drip-chain asks for one) lands the
     # tickets it finished now, as react does, not at the next sync.

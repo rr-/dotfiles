@@ -929,8 +929,10 @@ class App:
             self.bury_selected(key == "b")
         elif key == "u" and not typing:
             self.undo_last()
-        elif key == "B" and not typing and self.act:
-            self.message = self.act("B", None)  # type: ignore[arg-type]
+        elif key == "B" and not typing and self.bury:
+            self.bury_all(view)
+        elif key == "C-b" and not typing and self.act:
+            self.message = self.act("C-b", None)  # type: ignore[arg-type]
             self.next_refresh = 0
         elif key in ("escape", "backspace") and not typing and not view.query:
             if self.tabs is not None:
@@ -963,6 +965,52 @@ class App:
             self.remember(project, ticket, flag)
         except (OSError, ValueError) as error:
             self.message = str(error)
+        self.next_refresh = 0
+
+    def bury_all(self, view: View) -> None:
+        """B: buries every finished row in the tab that is not buried yet,
+        each topmost one (a bury takes its finished children along); one
+        u unburies them all."""
+        assert self.project is not None and self.bury is not None
+        rows = [
+            t
+            for t in view.snapshot.tickets
+            if t.state in ("done", "none")
+            and not t.buried
+            and (t.key if t.home else not t.id.startswith("@"))
+        ]
+        ids = {t.id for t in rows}
+        names = [
+            (t.home, t.key) if t.home else (self.project, t.id)
+            for t in rows
+            if t.parent not in ids
+        ]
+        self.bury_these(names)
+
+    def bury_these(self, names: list[tuple[str, str]]) -> None:
+        """Buries each (project, ticket); u puts them all back."""
+        bury = self.bury
+        assert bury is not None
+        if not names:
+            self.message = "nothing finished to bury"
+            return
+        done: list[tuple[str, str]] = []
+        errors: list[str] = []
+        for project, ticket in names:
+            try:
+                bury(project, ticket, True)
+                done.append((project, ticket))
+            except (OSError, ValueError) as error:
+                errors.append(str(error))
+        if done:
+
+            def unbury_all() -> str:
+                for project, ticket in done:
+                    bury(project, ticket, False)
+                return f"unburied {len(done)}"
+
+            self.undo.append(unbury_all)
+        self.message = f"buried {len(done)}" + (f"; {errors[0]}" if errors else "")
         self.next_refresh = 0
 
     def remember(self, project: str, ticket: str, flag: bool) -> None:
@@ -1118,8 +1166,17 @@ class App:
         if key == "U" and line is not None and line.remote and self.act:
             if line.buried and not self.prefix.active:
                 key = "b"  # b on a buried line unburies it
-        if key in ("b", "B") and not self.prefix.active and self.act:
-            if key == "B" or (line is not None and line.remote):
+        if key == "B" and not self.prefix.active and self.bury:
+            self.bury_these(
+                [
+                    (n.project, n.ticket)
+                    for n in self.now_lines
+                    if n.finished and not n.buried and n.ticket
+                ]
+            )
+            return True
+        if key in ("b", "C-b") and not self.prefix.active and self.act:
+            if key == "C-b" or (line is not None and line.remote):
                 try:
                     self.message = self.act(key, line)  # type: ignore[arg-type]
                     if key == "b" and line is not None:

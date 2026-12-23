@@ -235,9 +235,9 @@ def work_out_tabs(store: Store, cfg: Config, buried: bool) -> list[Tab]:
             count[tab] = count.get(tab, 0) + 1
             review[tab] = review.get(tab, 0) + ball.review
 
-    grave = rem.buried(store)
+    grave, sunk = rem.buried(store), rem.sunk(store)
     for row, ball, _, _ in balls:
-        if buried or row["id"] not in grave:
+        if (buried and row["id"] not in sunk) or row["id"] not in grave:
             tally(router.tab(row), ball)
     for name in store.projects():
         if name in router.retired:
@@ -333,7 +333,10 @@ def remote_groups(
         balls = [(r, states.decode(tree.state_of(r))) for r in found if keep(r)]
     else:
         every = states.remote_states(store, cfg, None, router.links)
-        balls = [(r, ball) for r, ball, _, _ in every if keep(r)]
+        sunk = rem.sunk(store)  # as store.items.shown leaves them out
+        balls = [
+            (r, ball) for r, ball, _, _ in every if keep(r) and r["id"] not in sunk
+        ]
     by_id = {r["id"]: (r, ball) for r, ball in balls}
     graves = rem.buried(store) | {i for i, (_, b) in by_id.items() if b.reviewed}
     hidden = hidden_by_burial(

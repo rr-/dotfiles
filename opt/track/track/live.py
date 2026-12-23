@@ -131,6 +131,7 @@ def lines_of(
                     replied=node.state.replied,
                     merging=node.state.merging,
                     own=node.state.own,
+                    finished=node.state.word in ("done", "none"),
                     settled=settled,
                     kind=node.kind,
                     verb=verb(node) if verb else "",
@@ -169,7 +170,7 @@ class Remote:
         self.ticked = 0.0
 
     def act(self, key: str, line: NowLine) -> str:
-        if key == "B":
+        if key == "C-b":
             self.buried = not self.buried
             return "buried items shown" if self.buried else "buried items hidden"
         if rem.burial(self.store, rem.need(self.store, line.ticket)["id"]):
@@ -280,10 +281,13 @@ def project_snapshot(
     store: Store, cfg: config.Config, name: str, buried: bool = False
 ) -> Snapshot:
     """One project's plan as the View shows it; a finished ticket buried,
-    or under a buried one, only on asking (5.4)."""
+    or under a buried one, only on asking (5.4), and never once its bury
+    has sunk. Progress leaves the buried ones out."""
     from .tui.model import snapshot
 
     leaves = states.project_states(store, name)[1]
+    graves, sunk = rem.buried(store), rem.sunk(store)
+    ids = {t.slug: t.item for t in leaves if t.item in graves}
     found = snapshot(
         store.load(name),
         store.noted(name),
@@ -292,21 +296,19 @@ def project_snapshot(
         store.identity(name),
         {t.slug: t.state for t in leaves},
         cfg.identity(store.identity(name)),
+        frozenset(ids),
     )
-    graves = rem.buried(store)
-    ids = {t.slug: t.item for t in leaves if t.item in graves}
     if not ids:
         return found
     lookup = {t.id: t for t in found.tickets}
     kept = []
     for t in found.tickets:
-        under = t.id in ids
-        at = t.parent
-        while at and not under:
-            under = at in ids
+        grave, at = (t.id if t.id in ids else ""), t.parent
+        while at and not grave:
+            grave = at if at in ids else ""
             at = lookup[at].parent if at in lookup else ""
-        if under and t.state in ("done", "none"):
-            if not buried:
+        if grave and t.state in ("done", "none"):
+            if not buried or ids[grave] in sunk:
                 continue
             t = dataclasses.replace(t, buried=True)
         kept.append(t)

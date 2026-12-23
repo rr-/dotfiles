@@ -2,8 +2,8 @@
 
 A plan's tickets form groups holding leaves, nothing deeper. Work happens on
 leaves; a group's status comes from its leaves. Progress counts the weight
-of finished leaves: held leaves stay unfinished, none ones do
-not count.
+of finished leaves: held leaves stay unfinished, none ones and buried ones
+do not count.
 """
 
 from __future__ import annotations
@@ -215,13 +215,18 @@ class Plan:
             states[row["id"]] = state
         return states
 
-    def measures(self) -> dict[str, tuple[float, float]]:
-        """Done and total weight per ticket, and for the whole plan under ""."""
+    def measures(
+        self, buried: frozenset[str] = frozenset()
+    ) -> dict[str, tuple[float, float]]:
+        """Done and total weight per ticket, and for the whole plan under "";
+        a buried ticket, with what is under it, counts for nothing."""
         children = self.children()
         measures: dict[str, tuple[float, float]] = {}
         for row, _ in reversed(self.tree()):
             ticket = row["id"]
-            if children[ticket]:
+            if ticket in buried:
+                measures[ticket] = 0.0, 0.0
+            elif children[ticket]:
                 measures[ticket] = (
                     sum(measures[child["id"]][0] for child in children[ticket]),
                     sum(measures[child["id"]][1] for child in children[ticket]),
@@ -237,8 +242,10 @@ class Plan:
         )
         return measures
 
-    def points(self, ticket: str | None = None) -> tuple[float, float]:
-        return self.measures()[ticket or ""]
+    def points(
+        self, ticket: str | None = None, buried: frozenset[str] = frozenset()
+    ) -> tuple[float, float]:
+        return self.measures(buried)[ticket or ""]
 
     def sort(self) -> None:
         """Keeps each group together, siblings in table order."""

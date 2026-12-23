@@ -13,7 +13,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from . import actions, config, links, messages, reviews, show, sync, tree
+from . import actions, config, graves, links, messages, reviews, show, sync, tree
 from . import remote as rem
 from . import state as states
 from .live import now_lines
@@ -226,13 +226,22 @@ def register(server: FastMCP, store: Store) -> None:
     def track_bury(key: str, reason: str = "") -> str:
         """Hides a remote item the user does not want to see until something
         about it changes remotely (status, a new commit, a thread, an
-        approval, the pipeline); then it comes back by itself."""
+        approval, the pipeline); then it comes back by itself. A week
+        buried, it sinks (no view shows it; track_dig finds it); after 45
+        days it is deleted for good."""
         return rem.bury(store, key, reason)
 
     @server.tool(annotations=LOCAL_WRITE)
     def track_unbury(key: str) -> str:
-        """Shows a buried item again."""
+        """Shows a buried item again, a sunk one too (digs it up)."""
         return rem.unbury(store, key)
+
+    @server.tool(annotations=READ_ONLY)
+    def track_dig() -> str:
+        """The items whose bury has sunk (buried over a week: no view shows
+        them, buried items shown or not), with when each was buried; until
+        45 days, when they are deleted for good, track_unbury digs one up."""
+        return graves.dig_list(store)
 
     @server.tool(annotations=READ_ONLY)
     def track_review_threads(

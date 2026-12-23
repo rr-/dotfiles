@@ -94,6 +94,7 @@ track_sync                        start a background sync; returns at once
 track_refresh key                 fetch one item now (10 s), or start tracking one by URL
 track_link a b [title] [remove]   link items (key or project/ticket) or attach any URL
 track_bury key [reason] / track_unbury key   hide an item until it changes remotely
+track_dig                         buried a week, an item sinks out of every view: these; track_unbury digs one up (gone for good at 45 days)
 track_review_threads [repo]       the user's git review comments, with replies
 track_review_reply ref text       answer a review thread, or a message (ref m12)
 track_actions [id]                recommended actions of one item, or of NOW's red rows

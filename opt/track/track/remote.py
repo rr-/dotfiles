@@ -34,7 +34,7 @@ from .config import Config, Connector
 from .connectors import RemoteItem
 from .forges import forge_repo, git_remotes, same_repo
 from .model import TrackError
-from .store import Store, now
+from .store import DEEP_DAYS, Store, days_ago, now
 
 DEFAULT_KEYS = r"[A-Z][A-Z0-9]{1,9}-\d+"
 FINGERPRINT = {
@@ -165,16 +165,27 @@ def resolve_item(store: Store, key: str) -> sqlite3.Row:
 
 
 def write(
-    store: Store, cfg: Config, connector: Connector, found: RemoteItem
+    store: Store,
+    cfg: Config,
+    connector: Connector,
+    found: RemoteItem,
+    revive: bool = False,
 ) -> tuple[int, str]:
     """Keeps one remote item in its own transaction; says new, changed,
-    resurfaced or same."""
+    resurfaced, same, or forgotten (item 0) for one a purge deleted that
+    has not changed since its bury; revive brings even that one back."""
     remote = found.remote
     with store.atomic():
         at = store.tx_at or now()
         row = by_key(store, connector.name, found.ext_key)
         what = "same"
         if row is None:
+            then = store.items.forgotten(connector.name, found.ext_key)
+            if then is not None:
+                same = json.loads(then) == fingerprint(found.kind, remote)
+                if same and not revive:
+                    return 0, "forgotten"
+                store.items.unforget(connector.name, found.ext_key)
             item = store.items.add_remote(
                 connector.identity,
                 found.kind,
@@ -527,6 +538,23 @@ def find_buried(store: Store) -> set[int]:
     if found is not None:
         return found
     return {r["item"] for r in store.events.last_burials() if r["kind"] == "bury"}
+
+
+def sunk(store: Store) -> set[int]:
+    """The buried items whose bury has sunk (store.DEEP_DAYS): hidden even
+    where buried items are shown, until dug up or changed remotely."""
+    return store.memo("sunk", lambda: find_sunk(store))
+
+
+def find_sunk(store: Store) -> set[int]:
+    if not store.pending() and store.items.buried() is not None:
+        return store.items.sunk()
+    cutoff = days_ago(DEEP_DAYS)
+    return {
+        r["item"]
+        for r in store.events.last_burials()
+        if r["kind"] == "bury" and r["at"] < cutoff
+    }
 
 
 def name_of(row: sqlite3.Row) -> str:

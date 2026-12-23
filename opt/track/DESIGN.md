@@ -90,7 +90,7 @@ fitting. Each `items` row carries what follows from the data:
 | `up_item`, `up_heading` | its parent (section 6.2): an item, or a heading |
 | `tab`, `routed` | the tab it is in; the project a remote item routes into |
 | `up_linked`, `linked` | it is linked to its parent; the items linked to it (section 8) |
-| `buried` | a bury hides it |
+| `buried` | a bury hides it: 1, or 2 once the bury has sunk (section 7.2) |
 
 Per-connection TEMP triggers on `items`, `events`, `links`, `threads`
 and `messages` note what each write touched: items and the kind of
@@ -335,7 +335,8 @@ NOW lists exactly the counted items, plus what else is live.
 A tab's tally reads `🔴3 👁2 🔀1`: the user's items but reviews, reviews,
 and merges in flight. The first two are the count; merging is not the
 user's to act on. A project's progress bar is done leaf weight over
-leaves not `none`, weighted by size.
+leaves not `none`, weighted by size; a buried ticket and what is under
+it count for nothing, so burying finished work does not inflate it.
 
 ### 5.6 Ready for review and merging
 
@@ -406,7 +407,8 @@ its id stays. It is refused when the target project has that id
 already.
 
 **Tidying done work.** `b` buries a finished row, local or remote, with
-its finished children; nothing is deleted. To turn a long history into a
+its finished children, and `B` every finished row in sight; a bury sinks
+after a week and is deleted for good after 45 days (section 7.2). To turn a long history into a
 few headings, an agent adds group tickets and moves the done ones under
 them in one `track_bulk`; a group whose children are all done folds to
 one dim line.
@@ -516,6 +518,19 @@ back by itself. The `bury` event records what the item looked like, so
 it is always clear what brought it back. A finished local ticket stays
 buried until unburied.
 
+**Sinking and purging.** A bury a week old (`DEEP_DAYS`) sinks: no view
+shows the item, buried items shown or not, though it is all still there.
+`track dig` and `track_dig` list the sunk items; unburying one digs it
+up, and a remote change brings a sunk remote item back as it does a
+buried one. A bury 45 days old (`PURGE_DAYS`) is deleted for good: a
+local ticket with everything under it, its events, links, threads and
+messages. A purged remote item leaves a tombstone in `forgotten`, its key
+and what it looked like when buried, so a sync that finds it unchanged
+leaves it out; once it changes it comes back as a new item, and `track
+refresh KEY` brings it back at once. Sinking is stored as `buried = 2`;
+every sync stores what has sunk since and purges what is due
+(`graves.tidy`), as time alone changes neither.
+
 **Done reviewing.** A change request the user only reviews (no author
 or assignee role) and has approved resolves to `other·reviewed`, which
 every view hides as if buried: NOW, the tabs, `track_work_actions`. It
@@ -523,7 +538,7 @@ is derived on each read, never stored, so it cannot drift: it comes back
 only when the approval goes (a push resets it, or the user unapproves),
 a thread waits on the user, or, on GitHub, the user is asked to review
 again. A pipeline, another's approval or a note from someone else
-changes nothing. `B`, `track --buried` and `track_now(everything=True)`
+changes nothing. `C-b`, `track --buried` and `track_now(everything=True)`
 show these rows, dim, with the buried ones.
 
 ### 7.3 Read-only to forges, with one exception
@@ -634,7 +649,8 @@ hooks, which run inside each agent's process.
 | `M-h M-n M-u` | hold / none / user, after saying why |
 | `C-j C-k` | move a ticket past its sibling |
 | `d` then `y` | delete a ticket with its leaves and notes |
-| `b U B u` | bury, unbury, show buried, undo the last |
+| `b U B u` | bury, unbury, bury every finished row, undo the last (one `u` for all of a `B`) |
+| `C-b` | show or hide buried rows |
 | `e E` | edit the ticket's notes / the project's plan in `$EDITOR` |
 | `]r [r` | next / previous row ready for your review (👁) or with a review reply to read (↩), unfolding what hides it |
 | `R` | git review the item's range (from its review handoff) |
@@ -952,7 +968,7 @@ the server's folder resolves to.
 | projects | `track_new name [repos] [under]`, `track_owner`, `track_retire`, `track_revive`, `track_rename_project` |
 | decisions | `track_decision_ask`, `track_decisions`, `track_decision_answer`, `track_decision_reply`, `track_decision_withdraw` |
 | remote cache | `track_now`, `track_items`, `track_item`, `track_sync`, `track_refresh` |
-| links, burial | `track_link a b [title] [remove]`, `track_bury`, `track_unbury` |
+| links, burial | `track_link a b [title] [remove]`, `track_bury`, `track_unbury`, `track_dig` |
 | review, messages | `track_review_threads`, `track_review_reply` |
 | actions | `track_actions [id]` |
 | nordhealth rules | `track_work_actions`, `track_tasks`, `track_action_propose`, `track_action_status`, `track_item_note`, `track_may_nudge`, `track_nudge`, `track_addressing`, `track_reviewers`, `track_rotation`, `track_rotation_cache`, `track_reviewer_available`, `track_merge_check` |

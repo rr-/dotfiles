@@ -474,7 +474,7 @@ class LiveTests(StoreCase):
         self.assertIn("buried repo!12", app.message)
         app.reload_if_due()
         self.assertEqual(app.now_lines, [])
-        app.key("B")
+        app.key("C-b")
         app.reload_if_due()
         self.assertTrue(app.now_lines[0].buried)
         app.key("b")
