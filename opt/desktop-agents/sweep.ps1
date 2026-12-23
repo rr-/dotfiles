@@ -1,18 +1,19 @@
-# Deletes agents' scratch on the desktop that has sat unused for 7 days:
+# Deletes agents' scratch on the desktop that has sat unused for 3 days:
 # C:\Users\laura\agents-temp on Windows, /home/dash/agents-temp in WSL.
-# agents-cold is never touched. install.ps1 runs this daily.
+# agents-cold is never touched. install.ps1 runs this daily; the WSL side
+# is sweep.sh, which cron in WSL also runs every 6 hours.
 #
 # Each top-level entry of agents-temp (a job folder, or a loose file) goes
 # whole, never piecemeal, once both hold:
-#   - the sweep first saw it there 7 or more days ago, and
-#   - nothing inside it was written in the last 7 days.
+#   - the sweep first saw it there 3 or more days ago, and
+#   - nothing inside it was written in the last 3 days.
 # The first rule is why there is a ledger: files moved or unpacked into
 # agents-temp keep their old timestamps, and those alone would delete them
 # on the next run. Links (junctions, symlinks) are removed as links; the
 # sweep never walks into them.
 
 param(
-    [int]$Days = 7,
+    [int]$Days = 3,
     [switch]$DryRun,
     # only for testing the sweep on a throwaway tree
     [string]$Root = 'C:\Users\laura\agents-temp',
@@ -38,16 +39,16 @@ function Test-Link($item) {
     [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
-# the newest write time in a tree, without following links
-function Get-Newest($item) {
-    $newest = $item.LastWriteTime
+# whether anything in a tree was written after $cutoff; stops at the first
+# such file and never follows links
+function Test-Recent($item) {
+    if ($item.LastWriteTime -gt $cutoff) { return $true }
     if ($item.PSIsContainer -and -not (Test-Link $item)) {
         foreach ($child in (Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) {
-            $t = Get-Newest $child
-            if ($t -gt $newest) { $newest = $t }
+            if (Test-Recent $child) { return $true }
         }
     }
-    $newest
+    $false
 }
 
 $ledger = @{}
@@ -63,7 +64,7 @@ if (Test-Path -LiteralPath $root) {
         $present[$name] = $true
         if (-not $ledger.ContainsKey($name)) { $ledger[$name] = $now; continue }
         if ($ledger[$name] -gt $cutoff) { continue }
-        if ((Get-Newest $item) -gt $cutoff) { continue }
+        if (Test-Recent $item) { continue }
         if ($DryRun) { $removed += $name; continue }
         try {
             if ($item.PSIsContainer -and -not (Test-Link $item)) {
@@ -93,39 +94,11 @@ if (-not $DryRun) {
 }
 Write-Log ("windows: $mode {0} entries, {1} failed: {2}" -f $removed.Count, $failed, ($removed -join ', '))
 
-# WSL: the same rules; starts the distro if it is down
-$sh = @'
-root='WSLROOT'
-ledger='WSLLEDGER'
-dry=DRY
-[ -d "$root" ] || exit 0
-now=$(date +%s)
-cutoff=$((now - DAYS * 86400))
-touch "$ledger"
-new=$(mktemp)
-removed=""
-for e in "$root"/* "$root"/.[!.]* "$root"/..?*; do
-    [ -e "$e" ] || [ -L "$e" ] || continue
-    name=${e#"$root"/}
-    seen=$(awk -F '\t' -v n="$name" '$2 == n { print $1; exit }' "$ledger")
-    [ -n "$seen" ] || seen=$now
-    keep=1
-    if [ "$seen" -le "$cutoff" ]; then
-        newest=$(find "$e" -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1)
-        newest=${newest%.*}
-        if [ "${newest:-$now}" -le "$cutoff" ]; then keep=0; fi
-    fi
-    if [ $keep = 0 ]; then
-        removed="$removed $name"
-        if [ "$dry" = 1 ]; then printf '%s\t%s\n' "$seen" "$name" >> "$new"; else rm -rf -- "$e"; fi
-    else
-        printf '%s\t%s\n' "$seen" "$name" >> "$new"
-    fi
-done
-[ "$dry" = 1 ] && rm -f "$new" || mv "$new" "$ledger"
-echo "wsl: MODE${removed:- nothing}"
-'@
-$sh = $sh.Replace('WSLROOT', $WslRoot).Replace('WSLLEDGER', $WslLedger).Replace('DAYS', $Days.ToString()).Replace('DRY', [string][int][bool]$DryRun)
-$sh = $sh.Replace('MODE', "$mode").Replace("`r", '')
-$out = $sh | wsl.exe -d Ubuntu -u dash -- bash -s 2>&1
+# WSL: the same rules in sweep.sh, next to this script; starts the distro
+# if it is down
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$wslHere = '/mnt/' + $here.Substring(0, 1).ToLower() + ($here.Substring(2) -replace '\\', '/')
+$wslArgs = @("$wslHere/sweep.sh", '--days', $Days, '--root', $WslRoot, '--ledger', $WslLedger)
+if ($DryRun) { $wslArgs += '--dry-run' }
+$out = wsl.exe -d Ubuntu -u dash -- bash @wslArgs 2>&1
 Write-Log ($out -join ' ')
