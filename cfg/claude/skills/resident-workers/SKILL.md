@@ -34,7 +34,7 @@ keeps its context and never rediscovers the repository.
   - "You are a resident worker; I will send follow-up tasks with
     SendMessage, so keep what you learn."
   - "Do not spawn subagents; do all the work yourself."
-  - "Hard budget: stop and report at ~150-180k tokens of context, with a
+  - "Hard budget: stop and report at ~150k tokens of context, with a
     handoff (done, next, exact files)."
   - "Keep tool output small: pipe through head/tail/grep; never dump
     whole files, logs or diffs."
@@ -58,7 +58,10 @@ keeps its context and never rediscovers the repository.
   tracker or a scratch file), stop it, and start a fresh worker from that
   handoff. Don't resume a worker that already hit its cap: read the
   `subagent_tokens` in its completion notice before any resume (each
-  resumed turn rereads that whole context), and past ~250k spawn fresh.
+  resumed turn rereads that whole context), and past ~120k spawn fresh
+  for the next ticket. Auto-compaction runs at ~180k (`autoCompactWindow`
+  200k); a worker that reaches it loses its working detail without a
+  handoff, so the budget must fire first.
 - Workers never spawn subagents. If one does, tell the user.
 
 ## Long goals (`/goal`)
