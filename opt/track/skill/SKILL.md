@@ -1,6 +1,6 @@
 ---
 name: track
-description: The user's private progress tracker for big multi-session work (ports, multi-PR modules, agent phase chains) — one sqlite file in ~/.config/track, changed only through the track MCP tools (track_set, track_handoff, track_note, track_add, ...). Use at the start of work in a repo that has a tracked project (the SessionStart hook prints it), whenever a tracked ticket changes state (agent report, PR opened or merged, decision, blocker), at the end of every step (track_handoff), and before handing a ticket to a subagent. Not for bug fixes, one-offs or small PRs.
+description: The user's private progress tracker for big multi-session work (ports, multi-PR modules, agent phase chains) — one sqlite file in ~/.config/track, changed only through the track MCP tools (track_set, track_handoff, track_note, track_add, ...). Use at the start of work in a repo that has a tracked project (the session-start hook prints it; without hooks, run `track --here`), whenever a tracked ticket changes state (agent report, PR opened or merged, decision, blocker), at the end of every step (track_handoff), and before handing a ticket to a subagent. Not for bug fixes, one-offs or small PRs.
 ---
 
 # Tracking big work with `track`
@@ -11,6 +11,11 @@ fixes, one-offs, small PRs and CI fixes are not tracked; inside a
 tracked ticket they are one line of its note ("#44 fixed the stage test
 leak"). Never create a project on your own: suggest it ("this looks like
 several PRs, track it?") and let the user decide.
+
+The same skill serves Claude Code, Codex and pi; the tools are the track
+MCP server's in all three. What differs is the hooks: Claude Code has
+all of them below, Codex all but the Stop hook's checks, and pi none, so
+in pi you do their part by hand (said where it matters).
 
 One sqlite file, `~/.config/track/inbox.sqlite`, holds local plans and a
 cache of the user's forges (GitLab MRs, GitHub PRs, Linear issues). Every
@@ -110,7 +115,8 @@ sending, send only after the user's OK, then `track_nudge`.
 ## When to write
 
 - **Session start in a tracked repo:** the hook prints the tickets and
-  what waits on you. `track_show` a ticket before working on it and pick
+  what waits on you; without one (pi), run `track --here` and `track now`
+  yourself first. `track_show` a ticket before working on it and pick
   up from its last handoff instead of asking the user to re-explain.
 - **Work starts:** `track_set id agent`.
 - **End of every step:** `track_handoff`, written so a fresh session can
@@ -118,9 +124,13 @@ sending, send only after the user's OK, then `track_nudge`.
   checks run, the next concrete action. `next=review` with the range or
   the ticket's own branch (never `main`) the moment it is ready for the
   user; once its PR merged and it is done, a handoff only adds the note. Never just say "you can
-  review" in chat. A Stop hook blocks the end of a turn once when your
-  ticket is `agent`, the turn committed or noted, and no handoff
-  followed.
+  review" in chat. In Claude Code a Stop hook blocks the end of a turn
+  once when your ticket is `agent`, the turn committed or noted, and no
+  handoff followed; elsewhere nothing checks, so hand off unprompted.
+- **Long sessions:** before the context gets compacted, write the
+  ticket's status (`track_note` kind=status) and what a fresh session
+  needs, so nothing lives only in the context. In Claude Code the Stop
+  hook asks for it once the context passes 150k tokens.
 - **Approved:** `track_set id agent land`, then land it. Merging and done
   follow from the PRs.
 - **Blocked or deferred:** `track_handoff next=blocked` or `track_set id
@@ -145,7 +155,9 @@ opens it.
 
 ## What reaches you
 
-The hooks bring you what the user did since you last looked: decision
+In Claude Code and Codex the hooks bring you what the user did since
+you last looked (in pi, check `track now` and `track_decisions` at the
+start of a session and between steps): decision
 answers and replies, git review comments and verdicts, messages on
 items, review results, state changes that hand you work (`agent·land`,
 `agent·reply`), and forge facts (merged, pipeline, conflicts). An idle
@@ -191,9 +203,11 @@ why.
 
 ## Rules
 
-- Never write the database directly. A hook blocks `sqlite3` writes,
-  Edit, `rm`, `mv` and redirects on `inbox.sqlite` and its -wal/-shm
-  files; `sqlite3 -readonly` and `track --plain` are fine.
+- Never write the database directly. In Claude Code and Codex a hook
+  blocks `sqlite3` writes, Edit, `rm`, `mv` and redirects on
+  `inbox.sqlite` and its -wal/-shm files; pi has no such hook, so the
+  rule is yours to keep. `sqlite3 -readonly` and `track --plain` are
+  fine.
 - `TRACK_ADMIN=1` is the user's, for one-off repairs in a session they
   start. Never set it; ask.
 - Never add, retire, hand over or delete projects unless the user asked.
