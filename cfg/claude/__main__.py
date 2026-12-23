@@ -1,5 +1,7 @@
 import json
+import subprocess
 import sys
+from pathlib import Path
 
 from cfg.theme.render import CLAUDE_THEME
 from libdotfiles.util import (
@@ -18,6 +20,16 @@ MODS_DIR = PKG_DIR / "mods"
 OWN_SKILLS_DIR = PKG_DIR / "skills"
 # plugins in skills/<name> load in every session
 SKILLS_DIR = CLAUDE_DIR / "skills"
+# skills only one project needs load only there, not in every session:
+# this package's folder -> the project folders that get its skills
+PROJECT_SKILLS = {
+    PKG_DIR / "trx-skills": [HOME_DIR / "work" / "priv" / "TRX"],
+    PKG_DIR / "oc-skills": [
+        HOME_DIR / "oc",
+        HOME_DIR / "oc" / "website",
+        HOME_DIR / "work" / "priv" / "bubblesub2",
+    ],
+}
 # hooks a project's settings wire in by path
 HOOKS_DIR = CLAUDE_DIR / "hooks"
 OWN_HOOKS_DIR = REPO_ROOT_DIR / "opt" / "claude-hooks"
@@ -34,6 +46,55 @@ def point_at_our_theme() -> None:
         return
     settings["theme"] = CLAUDE_THEME
     SETTINGS_PATH.write_text(json.dumps(settings, indent=2) + "\n")
+
+
+def hide_from_git(project: Path, paths: list[Path]) -> None:
+    """Lists links in the repository's info/exclude unless git ignores them."""
+    found = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "--git-path", "info/exclude"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if found.returncode:
+        return  # not a repository
+    exclude = project / found.stdout.strip()
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    for path in paths:
+        ignored = subprocess.run(
+            ["git", "-C", str(project), "check-ignore", "-q", str(path)],
+            check=False,
+        )
+        entry = "/" + str(path.relative_to(project))
+        if ignored.returncode and entry not in lines:
+            lines.append(entry)
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("".join(line + "\n" for line in lines))
+
+
+def link_project_skills() -> None:
+    for source, projects in PROJECT_SKILLS.items():
+        for project in projects:
+            if not project.is_dir():
+                continue
+            skills_dir = project / ".claude" / "skills"
+            links = [
+                (skill, skills_dir / skill.name) for skill in source.iterdir()
+            ]
+            create_dir(skills_dir)
+            create_symlinks(links)
+            hide_from_git(project, [target for _, target in links])
+
+
+def drop_stale_skill_links() -> None:
+    """Removes global skill links whose folder left this package."""
+    for link in SKILLS_DIR.iterdir():
+        if (
+            link.is_symlink()
+            and not link.exists()
+            and link.readlink().is_relative_to(PKG_DIR)
+        ):
+            link.unlink()
 
 
 # PreToolUse hooks every session gets, wherever it runs
@@ -88,6 +149,8 @@ create_symlinks(
         for src_dir in parent.iterdir()
     ]
 )
+drop_stale_skill_links()
+link_project_skills()
 
 create_dir(HOOKS_DIR)
 create_symlinks(
