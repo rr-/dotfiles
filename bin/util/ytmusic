@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Play a YouTube Mix seeded from the top search hit: ytmusic misora hibari
+
+The Mix (the playlist whose id is RD plus a video's) starts with that video
+and goes on with related ones, as YouTube's radio does. mpv starts on the
+hit at once; the rest of the Mix is queued into it as yt-dlp finds it. Only
+the audio is fetched; the window shows each track's cover, and mpv's keys
+work in it (ctrl+> ctrl+< skip). Extra mpv options go after --:
+ytmusic misora hibari -- --volume=60
+"""
+
+import argparse
+import itertools
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+WATCH = "https://www.youtube.com/watch?v="
+# A track's cover: the hq thumbnail, which every video has (maxres not).
+COVER = "https://i.ytimg.com/vi/{}/hqdefault.jpg"
+# The audio format alone, and the cover as the only picture to show. With
+# every format listed (ytdl_hook's all_formats), the cover is not picked and
+# streams fail more often.
+AUDIO = [
+    "--ytdl-format=bestaudio",
+    "--script-opts=ytdl_hook-all_formats=no",
+    "--vid=1",
+    "--image-display-duration=inf",
+]
+
+
+class Status:
+    """One line on stderr, redrawn in place: what yt-dlp is doing, how
+    many tracks are queued and what plays."""
+
+    def __init__(self) -> None:
+        self.doing = ""
+        self.queued = 0
+        self.playing = ""
+        self.lock = threading.Lock()
+        self.spin = itertools.cycle(SPINNER)
+        self.tty = sys.stderr.isatty()
+
+    def draw(self) -> None:
+        with self.lock:
+            parts = []
+            if self.doing:
+                parts.append(f"{next(self.spin)} {self.doing}")
+            if self.queued:
+                parts.append(f"{self.queued} queued")
+            if self.playing:
+                parts.append(f"▶ {self.playing}")
+            line = " · ".join(parts)
+            if self.tty:
+                width = os.get_terminal_size(sys.stderr.fileno()).columns
+                sys.stderr.write(f"\r\033[K{line[: width - 1]}")
+                sys.stderr.flush()
+
+    def say(self, text: str) -> None:
+        """A line that stays above the status."""
+        with self.lock:
+            sys.stderr.write(("\r\033[K" if self.tty else "") + text + "\n")
+            sys.stderr.flush()
+
+    def ticking(self, stop: threading.Event) -> None:
+        while not stop.wait(0.1):
+            self.draw()
+
+
+def search(query: str) -> tuple[str, str]:
+    """The top hit's id and title."""
+    found = subprocess.run(
+        ["yt-dlp", "--no-warnings", "--flat-playlist", "--print", "%(id)s %(title)s"]
+        + [f"ytsearch1:{query}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if not found:
+        raise SystemExit(f"ytmusic: nothing found for {query}")
+    id, _, title = found.partition(" ")
+    return id, title
+
+
+class Mpv:
+    """mpv over its JSON IPC socket: commands out, property changes in."""
+
+    def __init__(self, socket_path: Path, options: list[str], first: str) -> None:
+        self.process = subprocess.Popen(
+            [
+                "mpv",
+                *AUDIO,
+                "--force-window",
+                "--loop-playlist",
+                "--no-terminal",
+                f"--input-ipc-server={socket_path}",
+                *options,
+                "--{",
+                f"--external-file={COVER.format(first)}",
+                WATCH + first,
+                "--}",
+            ]
+        )
+        self.sock = socket.socket(socket.AF_UNIX)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                self.sock.connect(str(socket_path))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if self.process.poll() is not None or time.monotonic() > deadline:
+                    raise SystemExit("ytmusic: mpv did not start") from None
+                time.sleep(0.05)
+        self.lock = threading.Lock()
+
+    def command(self, *args: object) -> None:
+        with self.lock:
+            try:
+                self.sock.sendall(json.dumps({"command": list(args)}).encode() + b"\n")
+            except OSError:
+                pass  # mpv has quit; the main loop notices
+
+    def watch_title(self, status: Status) -> None:
+        """Keeps status.playing on mpv's media title until mpv quits."""
+        self.command("observe_property", 1, "media-title")
+        buffer = b""
+        while True:
+            try:
+                chunk = self.sock.recv(65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            buffer += chunk
+            *lines, buffer = buffer.split(b"\n")
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("event") == "property-change" and event.get("data"):
+                    status.playing = str(event["data"])
+
+
+def queue_mix(mpv: Mpv, id: str, status: Status) -> None:
+    """Appends each track of the video's Mix to mpv as yt-dlp lists it."""
+    status.doing = "fetching the Mix"
+    lister = subprocess.Popen(
+        ["yt-dlp", "--no-warnings", "--flat-playlist", "--print", "id"]
+        + [f"{WATCH}{id}&list=RD{id}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert lister.stdout is not None
+    seen = {id}
+    try:
+        for line in lister.stdout:
+            track = line.strip()
+            if not track or track in seen:
+                continue
+            seen.add(track)
+            if mpv.process.poll() is not None:
+                break
+            mpv.command(
+                "loadfile",
+                WATCH + track,
+                "append",
+                -1,
+                f"external-files={COVER.format(track)}",
+            )
+            status.queued += 1
+    finally:
+        lister.kill()
+        lister.wait()
+        status.doing = ""
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    options: list[str] = []
+    if "--" in argv:
+        at = argv.index("--")
+        argv, options = argv[:at], argv[at + 1 :]
+    parser = argparse.ArgumentParser(
+        prog="ytmusic", description=__doc__.split("\n\n")[0]
+    )
+    parser.add_argument("words", nargs="+", help="what to search YouTube for")
+    query = " ".join(parser.parse_args(argv).words)
+
+    status = Status()
+    stop = threading.Event()
+    threading.Thread(target=status.ticking, args=(stop,), daemon=True).start()
+    try:
+        status.doing = f"searching for {query}"
+        id, title = search(query)
+        status.say(f"ytmusic: {title} and its Mix")
+        status.doing = "starting mpv"
+        with tempfile.TemporaryDirectory(prefix="ytmusic-") as folder:
+            mpv = Mpv(Path(folder) / "mpv.sock", options, id)
+            threading.Thread(target=mpv.watch_title, args=(status,), daemon=True).start()
+            threading.Thread(
+                target=queue_mix, args=(mpv, id, status), daemon=True
+            ).start()
+            mpv.process.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        status.doing = ""
+        if status.tty:
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+
+
+if __name__ == "__main__":
+    main()

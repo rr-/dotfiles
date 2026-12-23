@@ -3,7 +3,7 @@
 geometry=+50%+50%
 autofit=75%x75%
 vo=gpu,drm
-profile=opengl-hq
+profile=high-quality
 stop-screensaver=yes
 image-display-duration=inf
 
