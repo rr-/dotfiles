@@ -1,6 +1,7 @@
 use sdl3::{
     event::Event,
     keyboard::{Keycode, Mod},
+    mouse::MouseButton,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,7 +162,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("B", "background: dark, checkerboard, white"),
     ("c", "overview"),
     ("i", "image details"),
-    ("zs  Alt+=  Alt+-", "slideshow, interval"),
+    ("zs  Alt+=  Alt+-", "slideshow, interval; moving stops it"),
     ("S  ]", "select"),
     ("x  X", "trash, undo"),
     ("[  {  }", "copy, move to home"),
@@ -342,6 +343,13 @@ pub fn from_event(event: &Event, mouse_ctrl: bool) -> Option<Command> {
         } else {
             Navigate(if *y > 0.0 { -1 } else { 1 })
         }),
+        // the side buttons: back starts or stops the slideshow, forward
+        // copies the file home
+        Event::MouseButtonDown { mouse_btn, .. } => match mouse_btn {
+            MouseButton::X1 => Some(Slideshow),
+            MouseButton::X2 => Some(CopyHome),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -451,6 +459,22 @@ mod tests {
             input.key(Keycode::Y, Mod::NOMOD, false, now),
             Some(CopyBitmap)
         );
+    }
+
+    #[test]
+    fn side_buttons_run_slideshow_and_copy_home() {
+        let press = |mouse_btn| Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mouse_btn,
+            clicks: 1,
+            x: 0.0,
+            y: 0.0,
+        };
+        assert_eq!(from_event(&press(MouseButton::X1), false), Some(Slideshow));
+        assert_eq!(from_event(&press(MouseButton::X2), false), Some(CopyHome));
+        assert_eq!(from_event(&press(MouseButton::Left), false), None);
     }
 
     #[test]

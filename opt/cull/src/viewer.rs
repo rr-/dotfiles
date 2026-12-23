@@ -373,6 +373,15 @@ pub fn run() -> Result<(), String> {
                 ) {
                     message.clear();
                 }
+                // going anywhere by hand ends the slideshow
+                let stopped = slide
+                    && matches!(
+                        command,
+                        Action::Navigate(_) | Action::First | Action::Last | Action::Jump(_)
+                    );
+                if stopped {
+                    slide = false;
+                }
                 match command {
                     Action::Quit => break 'app,
                     Action::Fullscreen => {
@@ -432,7 +441,7 @@ pub fn run() -> Result<(), String> {
                     Action::Help => help = !help,
                     Action::Overview => crop = !crop,
                     Action::Slideshow => {
-                        slide = !slide;
+                        slide = !slide && index + 1 < paths.len();
                         changed = Instant::now();
                     }
                     Action::CopyPath => {
@@ -594,9 +603,13 @@ pub fn run() -> Result<(), String> {
                     )),
                     Action::Aspect(_) | Action::ResetAspect => Some(format!("Aspect: {aspect:.2}")),
                     Action::Interval(_) => Some(format!("Slideshow interval: {interval:.3}s")),
+                    Action::Slideshow if !slide && index + 1 >= paths.len() => {
+                        Some("Slideshow: already at the last file".into())
+                    }
                     Action::Slideshow => {
                         Some(format!("Slideshow: {}", if slide { "on" } else { "off" }))
                     }
+                    _ if stopped => Some("Slideshow: off".into()),
                     Action::Fullscreen => Some(format!(
                         "Fullscreen: {}",
                         if fullscreen { "on" } else { "off" }
