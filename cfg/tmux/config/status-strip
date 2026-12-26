@@ -1,0 +1,21 @@
+#!/bin/sh
+# Shows the touch strip (two rows of big prev/next buttons, see tmux.conf) in
+# every session that a narrow client, a phone, is attached to, and moves that
+# session's status lines to the bottom where a thumb reaches them. status and
+# status-position are session options, so a wide client sharing that session
+# sees the strip too until the phone leaves.
+#
+# Run from the client hooks in tmux.conf; also reapplies @zoom-fit's rule, so
+# a zoomed window keeps its status bar hidden.
+
+narrow=110
+
+tmux list-sessions -F '#{session_id}' | while IFS= read -r s; do
+	if tmux list-clients -t "$s" -F "#{e|<:#{client_width},$narrow}" | grep -q 1; then
+		tmux set -t "$s" @strip 1 \; set -t "$s" status-position bottom
+	else
+		tmux set -t "$s" -u @strip \; set -t "$s" -u status-position
+	fi
+	tmux set -t "$s" -F status \
+		"#{?#{||:#{window_zoomed_flag},#{@solo-zoom}},off,#{?@strip,4,on}}"
+done
